@@ -10,7 +10,7 @@ async fn main() -> Result<()> {
         .init();
 
     let cfg = Config::from_env()?;
-    let (http_addr, grpc_addr, max_image_bytes) = (cfg.listen_addr.clone(), cfg.grpc_addr.parse()?, cfg.max_image_bytes);
+    let (http_addr, grpc_addr) = (cfg.listen_addr.clone(), cfg.grpc_addr.parse()?);
     tracing::info!(model = %cfg.model_name, device = ?cfg.device, "loading models");
 
     // Model loading and the probe inference are blocking and can take seconds.
@@ -34,7 +34,7 @@ async fn main() -> Result<()> {
 
     let listener = tokio::net::TcpListener::bind(&http_addr).await?;
     tracing::info!(http = %http_addr, grpc = %grpc_addr, "listening");
-    let http = axum::serve(listener, server::router(engine.clone(), max_image_bytes)).with_graceful_shutdown(wait(stop_rx.clone()));
+    let http = axum::serve(listener, server::router(engine.clone())).with_graceful_shutdown(wait(stop_rx.clone()));
     let grpc = tonic::transport::Server::builder()
         .add_service(grpc::server(engine))
         .serve_with_shutdown(grpc_addr, wait(stop_rx));

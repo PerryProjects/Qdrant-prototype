@@ -49,7 +49,8 @@ type plan struct {
 // Option selects which backends New connects to.
 type Option func(*plan)
 
-// WithPostgres connects to Postgres and applies pending migrations.
+// WithPostgres connects to Postgres. The schema is managed by Atlas (see db/), never by the application,
+// so any number of replicas can start without racing on migrations.
 func WithPostgres() Option { return func(p *plan) { p.postgres = true } }
 
 // WithBlobStore connects to S3 and makes sure the bucket exists.
@@ -93,9 +94,6 @@ func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts .
 			return fail(err)
 		}
 		c.closers = append(c.closers, func() { _ = c.Store.Close() })
-		if err := c.Store.Migrate(ctx); err != nil {
-			return fail(err)
-		}
 	}
 
 	if p.blobs {
@@ -176,22 +174,20 @@ func retry(ctx context.Context, log *zap.SugaredLogger, what string, timeout tim
 
 // ---- service graph ----
 
+func (c *Container) issuer() (*auth.Issuer, error) {
+	a := c.Config.Auth
+	return auth.NewIssuer([]byte(a.JWTSecret), auth.WithIssuer(a.Issuer), auth.WithAudience(a.Audience), auth.WithAccessTTL(a.AccessTTL))
+}
+
 // Auth builds the authentication service (needs WithPostgres).
 func (c *Container) Auth() (*auth.Service, error) {
-	a := c.Config.Auth
-	issuer, err := auth.NewIssuer([]byte(a.JWTSecret), auth.WithIssuer(a.Issuer), auth.WithAudience(a.Audience), auth.WithAccessTTL(a.AccessTTL))
+	issuer, err := c.issuer()
 	if err != nil {
 		return nil, err
 	}
 	return auth.NewService(auth.Deps{
 		Users: c.Store.Users(), Tokens: c.Store.RefreshTokens(), Hasher: auth.NewArgon2id(), Issuer: issuer, Log: c.Log,
-	}, auth.WithRefreshTTL(a.RefreshTTL))
-}
-
-// Issuer returns the token verifier used by the HTTP middleware.
-func (c *Container) Issuer() (*auth.Issuer, error) {
-	a := c.Config.Auth
-	return auth.NewIssuer([]byte(a.JWTSecret), auth.WithIssuer(a.Issuer), auth.WithAudience(a.Audience), auth.WithAccessTTL(a.AccessTTL))
+	}, auth.WithRefreshTTL(c.Config.Auth.RefreshTTL))
 }
 
 // Images builds the image use cases (needs WithPostgres, WithBlobStore, WithPublisher).
@@ -204,7 +200,7 @@ func (c *Container) Images() *service.Images {
 func (c *Container) Search() *service.Search {
 	return service.NewSearch(service.SearchDeps{
 		Embedder: c.Embedder, Vectors: c.Vectors, Images: c.Store.Images(), Blobs: c.Blobs, Log: c.Log, Model: c.Model,
-	}, service.WithSearchPresignTTL(c.Config.S3.PresignTTL), service.WithQueryCache(c.Config.Search.CacheSize, c.Config.Search.CacheTTL))
+	}, service.WithSearchPresignTTL(c.Config.S3.PresignTTL))
 }
 
 // Admin builds the operator use cases (needs WithPostgres, WithPublisher).
@@ -224,7 +220,7 @@ func (c *Container) RESTServer(frontend fs.FS) (*rest.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	issuer, err := c.Issuer()
+	issuer, err := c.issuer()
 	if err != nil {
 		return nil, err
 	}
@@ -233,15 +229,15 @@ func (c *Container) RESTServer(frontend fs.FS) (*rest.Server, error) {
 		rest.WithMaxUpload(cfg.HTTP.MaxUploadBytes),
 		rest.WithSecureCookies(cfg.Auth.CookieSecure),
 		rest.WithLoginRateLimit(cfg.Auth.LoginRatePerMin),
-		rest.WithCORSOrigins(cfg.HTTP.CORSOrigins...),
 		rest.WithTrustedProxies(cfg.HTTP.TrustedProxies...),
 		rest.WithTimeouts(cfg.HTTP.ReadHeaderTimeout, cfg.HTTP.ReadTimeout, cfg.HTTP.WriteTimeout, cfg.HTTP.IdleTimeout),
+		rest.WithShutdownDelay(cfg.HTTP.ShutdownDelay),
 		rest.WithShutdownTimeout(cfg.HTTP.ShutdownTimeout),
 		rest.WithImageOrigins(c.imageOrigin()),
 	}
 	return rest.New(rest.Deps{
 		Log: c.Log, Auth: authSvc, Tokens: issuer, Images: c.Images(), Search: c.Search(), Admin: c.Admin(),
-		Ready: c.Store.Ping, Frontend: frontend,
+		Limiter: c.Store.RateLimits(), Ready: c.Store.Ping, Frontend: frontend,
 	}, opts...)
 }
 

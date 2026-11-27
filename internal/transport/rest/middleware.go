@@ -102,3 +102,20 @@ func extraSecurityHeaders() echo.MiddlewareFunc {
 		}
 	}
 }
+
+// rateLimit allows at most perMinute requests per client IP and minute for the scope, counted in the
+// shared limiter. A failing limiter fails the request (login cannot work without the database anyway).
+func rateLimit(l RateLimiter, perMinute int, scope string) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			hits, err := l.Hit(c.Request().Context(), scope+":"+c.RealIP())
+			if err != nil {
+				return err
+			}
+			if hits > perMinute {
+				return domain.NewError(domain.KindRateLimited, "rate_limited", "too many attempts, please try again in a minute")
+			}
+			return next(c)
+		}
+	}
+}

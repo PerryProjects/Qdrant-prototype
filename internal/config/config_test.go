@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/pflag"
-
 	"github.com/perryprojects/qdrant-prototype/internal/config"
 )
 
@@ -17,7 +15,7 @@ func clearEnv(t *testing.T) {
 	t.Helper()
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		for _, p := range []string{"LOG_", "HTTP_", "AUTH_", "POSTGRES_", "S3_", "QDRANT_", "EMBEDDER_", "RABBITMQ_", "WORKER_", "SEARCH_"} {
+		for _, p := range []string{"LOG_", "HTTP_", "AUTH_", "POSTGRES_", "S3_", "QDRANT_", "EMBEDDER_", "RABBITMQ_", "WORKER_"} {
 			if strings.HasPrefix(k, p) {
 				t.Setenv(k, "")
 			}
@@ -33,7 +31,7 @@ func TestDefaults(t *testing.T) {
 	}
 	if c.HTTP.Addr != "127.0.0.1:8080" || c.Auth.AccessTTL != 15*time.Minute || c.Worker.BatchSize != 8 ||
 		c.Embedder.Addr != "localhost:8082" || c.Qdrant.Collection != "images" || !c.Auth.CookieSecure ||
-		c.HTTP.MaxUploadBytes != 25<<20 || c.Search.CacheSize != 1024 {
+		c.HTTP.MaxUploadBytes != 25<<20 || c.HTTP.ShutdownDelay != 0 {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
 }
@@ -46,7 +44,7 @@ func TestEnvironmentOverridesNestedKeys(t *testing.T) {
 	t.Setenv("WORKER_BATCH_SIZE", "32")
 	t.Setenv("AUTH_COOKIE_SECURE", "false")
 	t.Setenv("POSTGRES_URL", "postgres://x")
-	t.Setenv("HTTP_CORS_ORIGINS", "https://a.example.com, https://b.example.com ,")
+	t.Setenv("HTTP_TRUSTED_PROXIES", "10.0.0.0/8, 192.168.0.0/16 ,")
 	c, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -55,32 +53,24 @@ func TestEnvironmentOverridesNestedKeys(t *testing.T) {
 		c.Worker.BatchSize != 32 || c.Auth.CookieSecure || c.Postgres.URL != "postgres://x" {
 		t.Fatalf("env not applied: %+v", c)
 	}
-	if got := c.HTTP.CORSOrigins; len(got) != 2 || got[0] != "https://a.example.com" || got[1] != "https://b.example.com" {
-		t.Fatalf("cors origins = %q", got)
+	if got := c.HTTP.TrustedProxies; len(got) != 2 || got[0] != "10.0.0.0/8" || got[1] != "192.168.0.0/16" {
+		t.Fatalf("trusted proxies = %q", got)
 	}
 }
 
-func TestFilePrecedenceAndFlags(t *testing.T) {
+func TestEnvironmentBeatsFileBeatsDefaults(t *testing.T) {
 	clearEnv(t)
-	dir := t.TempDir()
-	file := filepath.Join(dir, "c.yaml")
+	file := filepath.Join(t.TempDir(), "c.yaml")
 	if err := os.WriteFile(file, []byte("log:\n  level: debug\nhttp:\n  addr: ':7000'\nqdrant:\n  collection: from-file\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HTTP_ADDR", ":7001") // env beats the file
-
-	fs := pflag.NewFlagSet("t", pflag.ContinueOnError)
-	fs.String("log.level", "", "")
-	fs.String("qdrant.collection", "", "")
-	if err := fs.Parse([]string{"--log.level=warn"}); err != nil { // flag beats the file; unset flags do not override
-		t.Fatal(err)
-	}
-	c, err := config.Load(config.WithFile(file), config.WithFlags(fs))
+	t.Setenv("HTTP_ADDR", ":7001")
+	c, err := config.Load(config.WithFile(file))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Log.Level != "warn" || c.HTTP.Addr != ":7001" || c.Qdrant.Collection != "from-file" {
-		t.Fatalf("precedence wrong: level=%s addr=%s collection=%s", c.Log.Level, c.HTTP.Addr, c.Qdrant.Collection)
+	if c.Log.Level != "debug" || c.HTTP.Addr != ":7001" || c.Qdrant.Collection != "from-file" || c.Log.Format != "json" {
+		t.Fatalf("precedence wrong: level=%s addr=%s collection=%s format=%s", c.Log.Level, c.HTTP.Addr, c.Qdrant.Collection, c.Log.Format)
 	}
 }
 
@@ -131,10 +121,10 @@ func TestValidateReportsEverythingNeeded(t *testing.T) {
 	if err := c.Validate(config.NeedAuth); err == nil || !strings.Contains(err.Error(), "both or neither") {
 		t.Fatalf("half-configured bootstrap must be rejected: %v", err)
 	}
-	t.Setenv("HTTP_CORS_ORIGINS", "not-a-url")
+	t.Setenv("HTTP_SHUTDOWN_DELAY", "-1s")
 	c, _ = config.Load()
-	if err := c.Validate(config.NeedHTTP); err == nil || !strings.Contains(err.Error(), "cors_origins") {
-		t.Fatalf("bad CORS origin must be rejected: %v", err)
+	if err := c.Validate(config.NeedHTTP); err == nil || !strings.Contains(err.Error(), "shutdown_delay") {
+		t.Fatalf("a negative shutdown delay must be rejected: %v", err)
 	}
 }
 

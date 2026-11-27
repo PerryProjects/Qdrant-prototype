@@ -18,6 +18,14 @@ x-app-env: &app-env
   LOG_LEVEL: ${LOG_LEVEL:-info}
 
 services:
+  # One-shot: applies db/migrations with Atlas, then exits. api, worker and tools wait for it.
+  migrate:
+    build: { context: .., dockerfile: deploy/Dockerfile.migrate }
+    command: ["migrate", "apply", "--dir", "file:///migrations", "--url", "postgres://app:${POSTGRES_PASSWORD}@postgres:5432/images?sslmode=disable"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
   api:
     build: { context: .., dockerfile: deploy/Dockerfile, args: { VERSION: dev } }
     image: imgsearch:dev
@@ -31,7 +39,12 @@ services:
       AUTH_BOOTSTRAP_EMAIL: ${AUTH_BOOTSTRAP_EMAIL:-}
       AUTH_BOOTSTRAP_PASSWORD: ${AUTH_BOOTSTRAP_PASSWORD:-}
     ports: ["127.0.0.1:8080:8080"]
-    depends_on: [postgres, rabbitmq, minio, qdrant, embedder]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_started }
+      minio: { condition: service_started }
+      qdrant: { condition: service_started }
+      embedder: { condition: service_started }
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
       interval: 10s
@@ -47,7 +60,12 @@ services:
       <<: *app-env
       WORKER_BATCH_SIZE: ${WORKER_BATCH_SIZE:-8}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
-    depends_on: [api, postgres, rabbitmq, minio, qdrant, embedder]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_started }
+      minio: { condition: service_started }
+      qdrant: { condition: service_started }
+      embedder: { condition: service_started }
     restart: unless-stopped
 
   # One-off tools:
@@ -58,7 +76,8 @@ services:
     environment:
       <<: *app-env
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?set AUTH_JWT_SECRET (openssl rand -base64 48)}
-    depends_on: [api]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
     profiles: [tools]
 
   embedder:
@@ -94,6 +113,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: images
     volumes: ["pgdata:/var/lib/postgresql/data"]
+    ports: ["127.0.0.1:5432:5432"] # for `task db:diff`, `task db:apply` and `task gen:db` on the host
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U app -d images"]
       interval: 5s

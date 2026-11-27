@@ -33,7 +33,6 @@ fn cfg(text_model: &str, max_len: usize) -> Config {
         device: Device::Cpu,
         cuda_device_id: 0,
         intra_threads: 1,
-        max_image_bytes: 1 << 20,
         max_batch_size: 8,
         // Generous window so concurrent test tasks reliably end up in one batch.
         batch_max_wait_ms: 100,

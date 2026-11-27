@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -114,6 +115,26 @@ func (f *fakeAdmin) Reindex(_ context.Context, scope service.ReindexScope) (int,
 	return 3, nil
 }
 
+// fakeLimiter is an in-memory stand-in for the shared Postgres counter.
+type fakeLimiter struct {
+	mu   sync.Mutex
+	hits map[string]int
+	err  error
+}
+
+func (f *fakeLimiter) Hit(_ context.Context, key string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return 0, f.err
+	}
+	if f.hits == nil {
+		f.hits = map[string]int{}
+	}
+	f.hits[key]++
+	return f.hits[key], nil
+}
+
 type panicSearch struct{}
 
 func (panicSearch) Search(context.Context, string, int) (service.SearchResult, error) { panic("boom") }
@@ -128,6 +149,7 @@ type harness struct {
 	images *fakeImages
 	search *fakeSearch
 	admin  *fakeAdmin
+	limit  *fakeLimiter
 }
 
 var frontend = fstest.MapFS{
@@ -137,7 +159,7 @@ var frontend = fstest.MapFS{
 }
 
 func (h *harness) deps() rest.Deps {
-	return rest.Deps{Log: logging.Nop(), Auth: h.auth, Tokens: h.iss, Images: h.images, Search: h.search, Admin: h.admin, Frontend: frontend}
+	return rest.Deps{Log: logging.Nop(), Auth: h.auth, Tokens: h.iss, Images: h.images, Search: h.search, Admin: h.admin, Limiter: h.limit, Frontend: frontend}
 }
 
 func newHarness(t *testing.T, opts ...rest.Option) *harness {
@@ -148,7 +170,7 @@ func newHarness(t *testing.T, opts ...rest.Option) *harness {
 	}
 	h := &harness{t: t, iss: iss,
 		auth:   &fakeAuth{user: domain.User{ID: uuid.New(), Email: "user@example.com", Role: domain.RoleUser}},
-		images: &fakeImages{}, search: &fakeSearch{}, admin: &fakeAdmin{}}
+		images: &fakeImages{}, search: &fakeSearch{}, admin: &fakeAdmin{}, limit: &fakeLimiter{}}
 	base := []rest.Option{rest.WithSecureCookies(true), rest.WithImageOrigins("http://localhost:9000"), rest.WithMaxUpload(1 << 20), rest.WithLoginRateLimit(0)}
 	h.srv, err = rest.New(h.deps(), append(base, opts...)...)
 	if err != nil {
@@ -337,6 +359,28 @@ func TestLoginIsRateLimitedPerIP(t *testing.T) {
 	}
 	if c := attempt("203.0.113.6"); c != 401 {
 		t.Fatalf("another client must not be affected, got %d", c)
+	}
+	// refresh counts against the same budget as login
+	req := httptest.NewRequest("POST", "/api/v1/auth/refresh", nil)
+	req.RemoteAddr = "203.0.113.5:99"
+	rec := httptest.NewRecorder()
+	h.srv.Handler().ServeHTTP(rec, req)
+	wantError(t, rec, 429, "rate_limited")
+
+	// a broken limiter fails the request instead of silently disabling the protection
+	h.limit.err = errors.New("db down")
+	wantError(t, h.do("POST", "/api/v1/auth/login", jsonBody(map[string]string{"email": "a@b.c", "password": "x"}), jsonHdr), 500, "internal")
+}
+
+func TestRateLimitNeedsALimiter(t *testing.T) {
+	h := newHarness(t)
+	d := h.deps()
+	d.Limiter = nil
+	if _, err := rest.New(d, rest.WithLoginRateLimit(5)); err == nil {
+		t.Fatal("an enabled rate limit without a limiter must be a construction error")
+	}
+	if _, err := rest.New(d, rest.WithLoginRateLimit(0)); err != nil {
+		t.Fatalf("limit disabled: %v", err)
 	}
 }
 
@@ -622,5 +666,61 @@ func TestServeStartsAndStopsGracefully(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("server did not stop")
+	}
+}
+
+func TestReadinessFlipsBeforeTheServerStops(t *testing.T) {
+	h := newHarness(t, rest.WithShutdownDelay(600*time.Millisecond))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() { done <- h.srv.Serve(ctx, "127.0.0.1:0", func(a net.Addr) { addr <- a.String() }) }()
+	base := "http://" + <-addr
+
+	status := func(path string) int {
+		resp, err := http.Get(base + path)
+		if err != nil {
+			return -1
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if status("/readyz") != 200 {
+		t.Fatal("must be ready before the shutdown signal")
+	}
+	cancel() // SIGTERM
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for status("/readyz") != 503 {
+		if time.Now().After(deadline) {
+			t.Fatal("/readyz must report 503 right after the shutdown signal")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := status("/healthz"); got != 200 {
+		t.Fatalf("during the drain delay the pod still serves requests, /healthz = %d", got)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not stop after the drain delay")
+	}
+	if status("/healthz") != -1 {
+		t.Fatal("the listener must be closed after shutdown")
+	}
+}
+
+func TestOpenAPIIsServedPublicly(t *testing.T) {
+	h := newHarness(t)
+	rec := h.do("GET", "/api/v1/openapi.json", nil, nil) // no token needed
+	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("%d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	spec := decode[map[string]any](t, rec)
+	if spec["swagger"] != "2.0" || spec["paths"] == nil || spec["securityDefinitions"] == nil {
+		t.Fatalf("not an API description: %v", spec)
 	}
 }

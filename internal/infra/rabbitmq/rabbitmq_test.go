@@ -134,13 +134,13 @@ func TestDeadLetter(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "two dead letters", func() bool {
-		q, err := ch.QueueInspect(rabbitmq.DeadQueue)
+		q, err := queueState(ch, rabbitmq.DeadQueue)
 		return err == nil && q.Messages == 2
 	})
 	if calls.Load() != 1 {
 		t.Fatalf("handler called %d times, want 1 (malformed message must bypass it)", calls.Load())
 	}
-	if q, _ := ch.QueueInspect(rabbitmq.WorkQueue); q.Messages != 0 {
+	if q, _ := queueState(ch, rabbitmq.WorkQueue); q.Messages != 0 {
 		t.Fatalf("work queue still has %d messages", q.Messages)
 	}
 }
@@ -215,10 +215,10 @@ func TestBatchesAreFormedAndOutcomesAppliedPerItem(t *testing.T) {
 	if sizes[0] != 4 || sizes[1] != 4 {
 		t.Fatalf("batch sizes %v: the first batches must be full (4)", sizes)
 	}
-	if q, err := ch.QueueInspect(rabbitmq.DeadQueue); err != nil || q.Messages != 1 {
+	if q, err := queueState(ch, rabbitmq.DeadQueue); err != nil || q.Messages != 1 {
 		t.Fatalf("dead queue: %+v %v, want exactly the img-3 job", q, err)
 	}
-	if q, _ := ch.QueueInspect(rabbitmq.WorkQueue); q.Messages != 0 {
+	if q, _ := queueState(ch, rabbitmq.WorkQueue); q.Messages != 0 {
 		t.Fatalf("work queue still has %d messages", q.Messages)
 	}
 }
@@ -251,4 +251,9 @@ func TestPartialBatchIsDispatchedAfterBatchWait(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("partial batch was never dispatched")
 	}
+}
+
+// queueState reports the number of ready messages with a passive declare (QueueInspect is deprecated).
+func queueState(ch *amqp.Channel, name string) (amqp.Queue, error) {
+	return ch.QueueDeclarePassive(name, true, false, false, false, nil)
 }

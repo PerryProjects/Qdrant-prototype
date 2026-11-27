@@ -1,5 +1,5 @@
 // Package config loads and validates the configuration with viper. Values come, in increasing
-// priority, from built-in defaults, an optional config file, environment variables and flags.
+// priority, from built-in defaults, an optional config file and environment variables.
 //
 // Environment variables are the upper-cased key path with dots replaced by underscores, e.g.
 // `http.addr` -> HTTP_ADDR, `s3.public_endpoint` -> S3_PUBLIC_ENDPOINT.
@@ -24,7 +24,6 @@ type Config struct {
 	Embedder Embedder `mapstructure:"embedder"`
 	RabbitMQ RabbitMQ `mapstructure:"rabbitmq"`
 	Worker   Worker   `mapstructure:"worker"`
-	Search   Search   `mapstructure:"search"`
 }
 
 type Log struct {
@@ -38,10 +37,13 @@ type HTTP struct {
 	ReadTimeout       time.Duration `mapstructure:"read_timeout"`
 	WriteTimeout      time.Duration `mapstructure:"write_timeout"`
 	IdleTimeout       time.Duration `mapstructure:"idle_timeout"`
-	ShutdownTimeout   time.Duration `mapstructure:"shutdown_timeout"`
-	MaxUploadBytes    int64         `mapstructure:"max_upload_bytes"`
-	CORSOrigins       []string      `mapstructure:"cors_origins"` // comma-separated in the environment
-	TrustedProxies    []string      `mapstructure:"trusted_proxies"`
+	// ShutdownDelay is how long the pod keeps serving, but reports "not ready", after SIGTERM so the load
+	// balancer can stop sending new requests before the graceful shutdown starts. ShutdownTimeout then
+	// bounds the draining of in-flight requests. Keep both below the pod's terminationGracePeriodSeconds.
+	ShutdownDelay   time.Duration `mapstructure:"shutdown_delay"`
+	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
+	MaxUploadBytes  int64         `mapstructure:"max_upload_bytes"`
+	TrustedProxies  []string      `mapstructure:"trusted_proxies"`
 }
 
 type Auth struct {
@@ -98,11 +100,6 @@ type Worker struct {
 	RetryDelay  time.Duration `mapstructure:"retry_delay"`
 }
 
-type Search struct {
-	CacheSize int           `mapstructure:"cache_size"` // cached query embeddings; 0 disables
-	CacheTTL  time.Duration `mapstructure:"cache_ttl"`
-}
-
 // Need names the backends a command uses; Validate only checks what is needed.
 type Need uint
 
@@ -155,9 +152,7 @@ func (c *Config) Validate(needs Need) error {
 	if needs&NeedHTTP != 0 {
 		req(c.HTTP.Addr != "", "http.addr", "required")
 		req(c.HTTP.MaxUploadBytes > 0, "http.max_upload_bytes", "must be > 0")
-		for _, o := range c.HTTP.CORSOrigins {
-			req(validURL(o), "http.cors_origins", fmt.Sprintf("%q is not an origin like https://app.example.com", o))
-		}
+		req(c.HTTP.ShutdownDelay >= 0 && c.HTTP.ShutdownTimeout > 0, "http.shutdown_delay/shutdown_timeout", "delay must not be negative, timeout must be > 0")
 	}
 	return errors.Join(errs...)
 }

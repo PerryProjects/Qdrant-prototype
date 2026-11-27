@@ -31,12 +31,6 @@ type Option func(*Client)
 // WithAPIKey sends the key in the `api-key` header (Qdrant Cloud / secured deployments).
 func WithAPIKey(key string) Option { return func(c *Client) { c.apiKey = key } }
 
-// WithTimeout sets the per-request timeout of the default HTTP client (default 30s).
-func WithTimeout(d time.Duration) Option { return func(c *Client) { c.http.Timeout = d } }
-
-// WithHTTPClient replaces the HTTP client (custom transport, TLS, tracing).
-func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.http = h } }
-
 // New creates a client for the collection at baseURL (e.g. http://localhost:6333).
 func New(baseURL, collection string, opts ...Option) *Client {
 	c := &Client{

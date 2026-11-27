@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -29,7 +30,7 @@ const (
 )
 
 func (c *cli) serveCmd() *cobra.Command {
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use: "serve", Short: "Run the HTTP API and the web frontend", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, log := c.rt.cfg, c.rt.log
@@ -62,18 +63,17 @@ func (c *cli) serveCmd() *cobra.Command {
 				return err
 			}
 			var wg sync.WaitGroup
-			wg.Go(func() { c.purgeExpiredTokens(ctx, ct) })
+			wg.Go(func() { c.purge(ctx, ct) })
 			defer wg.Wait()
 
 			return srv.Serve(ctx, cfg.HTTP.Addr, func(a net.Addr) { log.Infow("api listening", "addr", a.String(), "model", ct.Model) })
 		},
 	}
-	c.configFlag(cmd, "http.addr", "127.0.0.1:8080", "listen address of the HTTP server")
-	return cmd
 }
 
-// purgeExpiredTokens removes expired refresh tokens once an hour.
-func (c *cli) purgeExpiredTokens(ctx context.Context, ct *app.Container) {
+// purge removes expired refresh tokens and stale rate-limit counters once an hour. Every replica runs it;
+// the statements are idempotent, so concurrent runs only waste a few milliseconds.
+func (c *cli) purge(ctx context.Context, ct *app.Container) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
@@ -81,11 +81,12 @@ func (c *cli) purgeExpiredTokens(ctx context.Context, ct *app.Container) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			n, err := ct.Store.RefreshTokens().DeleteExpired(ctx, time.Now())
-			if err != nil {
-				c.rt.log.Warnw("purging expired refresh tokens failed", "err", err)
-			} else if n > 0 {
-				c.rt.log.Infow("purged expired refresh tokens", "count", n)
+			tokens, err1 := ct.Store.RefreshTokens().DeleteExpired(ctx, time.Now())
+			limits, err2 := ct.Store.RateLimits().DeleteStale(ctx)
+			if err := errors.Join(err1, err2); err != nil {
+				c.rt.log.Warnw("housekeeping failed", "err", err)
+			} else if tokens+limits > 0 {
+				c.rt.log.Infow("housekeeping", "expired_refresh_tokens", tokens, "stale_rate_limits", limits)
 			}
 		}
 	}
@@ -167,24 +168,6 @@ func (c *cli) importCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&prefix, "prefix", "", "only import objects whose key starts with this prefix")
 	return cmd
-}
-
-func (c *cli) migrateCmd() *cobra.Command {
-	return &cobra.Command{
-		Use: "migrate", Short: "Apply pending database migrations and exit", Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := c.rt.cfg.Validate(config.NeedPostgres); err != nil {
-				return err
-			}
-			ct, err := app.New(cmd.Context(), c.rt.cfg, c.rt.log, app.WithPostgres()) // opening applies the migrations
-			if err != nil {
-				return err
-			}
-			ct.Close()
-			c.rt.log.Infow("database is up to date")
-			return nil
-		},
-	}
 }
 
 func (c *cli) userCmd() *cobra.Command {

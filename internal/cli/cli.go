@@ -14,7 +14,6 @@ import (
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 	"go.uber.org/zap"
 )
 
@@ -28,10 +27,7 @@ type runtime struct {
 type cli struct {
 	version    string
 	configFile string
-	// cfgFlags collects the flags whose names are config keys (e.g. --log.level); viper lets them
-	// override files and environment variables.
-	cfgFlags *pflag.FlagSet
-	rt       runtime
+	rt         runtime
 }
 
 // Execute runs the CLI and returns the process exit code. SIGINT/SIGTERM cancel the context the
@@ -53,7 +49,7 @@ func Execute(version string) int {
 
 // NewRoot builds the command tree.
 func NewRoot(version string) *cobra.Command {
-	c := &cli{version: version, cfgFlags: pflag.NewFlagSet("config", pflag.ContinueOnError)}
+	c := &cli{version: version}
 	root := &cobra.Command{
 		Use:           "imgsearch",
 		Short:         "Text search over images (Go API, indexing worker, embedding sidecar client)",
@@ -64,7 +60,7 @@ func NewRoot(version string) *cobra.Command {
 			case "version", "help", "completion", "__complete":
 				return nil
 			}
-			cfg, err := config.Load(config.WithFile(c.configFile), config.WithFlags(c.cfgFlags))
+			cfg, err := config.Load(config.WithFile(c.configFile))
 			if err != nil {
 				return err
 			}
@@ -81,23 +77,9 @@ func NewRoot(version string) *cobra.Command {
 			}
 		},
 	}
-	root.PersistentFlags().StringVar(&c.configFile, "config", "", "config file (yaml, json or toml); environment variables and flags take precedence")
-	c.configFlag(root, "log.level", "info", "log level: debug, info, warn, error")
-	c.configFlag(root, "log.format", "json", "log format: json or console")
-	root.AddCommand(c.serveCmd(), c.workerCmd(), c.importCmd(), c.migrateCmd(), c.userCmd(), c.versionCmd())
+	root.PersistentFlags().StringVar(&c.configFile, "config", "", "config file (yaml, json or toml); environment variables take precedence")
+	root.AddCommand(c.serveCmd(), c.workerCmd(), c.importCmd(), c.userCmd(), c.versionCmd())
 	return root
-}
-
-// configFlag registers a flag named like a config key, so `--log.level=debug` overrides LOG_LEVEL and
-// the config file. The default shown in --help is informational: viper only applies flags the user set.
-func (c *cli) configFlag(cmd *cobra.Command, key, def, usage string) {
-	persistent := cmd.Parent() == nil
-	fs := cmd.Flags()
-	if persistent {
-		fs = cmd.PersistentFlags()
-	}
-	fs.String(key, def, usage)
-	c.cfgFlags.AddFlag(fs.Lookup(key))
 }
 
 func (c *cli) versionCmd() *cobra.Command {

@@ -8,7 +8,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/perryprojects/qdrant-prototype/internal/cache"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
@@ -47,7 +46,6 @@ type SearchDeps struct {
 type Search struct {
 	SearchDeps
 	presignTTL time.Duration
-	queries    *cache.Cache[embedding.Result]
 }
 
 // SearchOption configures NewSearch.
@@ -55,16 +53,6 @@ type SearchOption func(*Search)
 
 // WithSearchPresignTTL sets how long result URLs stay valid (default 15 minutes).
 func WithSearchPresignTTL(d time.Duration) SearchOption { return func(s *Search) { s.presignTTL = d } }
-
-// WithQueryCache caches the embeddings of recent queries (size entries, each valid for ttl). Identical
-// concurrent queries share one sidecar call.
-func WithQueryCache(size int, ttl time.Duration) SearchOption {
-	return func(s *Search) {
-		if size > 0 {
-			s.queries = cache.New[embedding.Result](size, ttl)
-		}
-	}
-}
 
 // NewSearch creates the service.
 func NewSearch(deps SearchDeps, opts ...SearchOption) *Search {
@@ -105,7 +93,7 @@ func (s *Search) Search(ctx context.Context, query string, limit int) (SearchRes
 		return SearchResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "limit must be between 1 and 50")
 	}
 
-	emb, err := s.embed(ctx, query)
+	emb, err := s.Embedder.EmbedText(ctx, query)
 	if errors.Is(err, embedding.ErrInvalidInput) {
 		return SearchResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "the query could not be processed")
 	}
@@ -151,12 +139,4 @@ func (s *Search) Search(ctx context.Context, query string, limit int) (SearchRes
 		out.Hits = append(out.Hits, Hit{ImageView: ImageView{Image: img, URL: url}, Score: h.Score})
 	}
 	return out, nil
-}
-
-func (s *Search) embed(ctx context.Context, query string) (embedding.Result, error) {
-	load := func(ctx context.Context) (embedding.Result, error) { return s.Embedder.EmbedText(ctx, query) }
-	if s.queries == nil {
-		return load(ctx)
-	}
-	return s.queries.GetOrLoad(ctx, strings.Join(strings.Fields(query), " "), load)
 }

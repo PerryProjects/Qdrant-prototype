@@ -1,0 +1,6 @@
+# Applies the versioned migrations with the official Atlas community image. Run it once per deployment,
+# before the application pods start (Docker Compose: a one-shot service; Kubernetes: a Job or init
+# container). The application itself never changes the schema.
+FROM arigaio/atlas:1.4.1-community-alpine
+COPY db/migrations /migrations
+CMD ["migrate", "apply", "--dir", "file:///migrations"]

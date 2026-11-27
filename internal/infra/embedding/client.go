@@ -67,15 +67,9 @@ type Client struct {
 	maxBytes atomic.Int64
 }
 
-// Option configures New.
-type Option func(*Client)
-
-// WithTimeout sets the per-call timeout for embedding requests (default 2 minutes).
-func WithTimeout(d time.Duration) Option { return func(c *Client) { c.timeout = d } }
-
 // New creates a client for host:port. The connection is established lazily and re-established
 // automatically.
-func New(addr string, opts ...Option) (*Client, error) {
+func New(addr string) (*Client, error) {
 	conn, err := grpc.NewClient(addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()), // internal network; put TLS/mesh in front if needed
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxRecvMsgSize)),
@@ -89,11 +83,7 @@ func New(addr string, opts ...Option) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("embedding: %w", err)
 	}
-	c := &Client{conn: conn, rpc: pb.NewEmbedderClient(conn), timeout: 2 * time.Minute}
-	for _, o := range opts {
-		o(c)
-	}
-	return c, nil
+	return &Client{conn: conn, rpc: pb.NewEmbedderClient(conn), timeout: 2 * time.Minute}, nil
 }
 
 func (c *Client) Close() error { return c.conn.Close() }

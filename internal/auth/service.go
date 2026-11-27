@@ -45,11 +45,9 @@ type Deps struct {
 // Service implements sign-in, refresh-token rotation and user creation.
 type Service struct {
 	Deps
-	refreshTTL  time.Duration
-	reuseGrace  time.Duration
-	minPassword int
-	now         func() time.Time
-	dummyHash   string // verified for unknown users so response time does not reveal which e-mails exist
+	refreshTTL time.Duration
+	now        func() time.Time
+	dummyHash  string // verified for unknown users so response time does not reveal which e-mails exist
 }
 
 // ServiceOption configures NewService.
@@ -58,19 +56,17 @@ type ServiceOption func(*Service)
 // WithRefreshTTL sets the lifetime of refresh tokens (default 7 days).
 func WithRefreshTTL(d time.Duration) ServiceOption { return func(s *Service) { s.refreshTTL = d } }
 
-// WithReuseGrace sets how long after a rotation the old token still yields an access token (no new
-// refresh token) instead of being treated as stolen. It absorbs races between browser tabs (default 10s).
-func WithReuseGrace(d time.Duration) ServiceOption { return func(s *Service) { s.reuseGrace = d } }
-
-// WithMinPasswordLength sets the minimum length for new passwords (default 10).
-func WithMinPasswordLength(n int) ServiceOption { return func(s *Service) { s.minPassword = n } }
-
 // WithServiceClock replaces the time source (for tests).
 func WithServiceClock(now func() time.Time) ServiceOption { return func(s *Service) { s.now = now } }
 
 const (
+	minPasswordLen = 10
 	maxPasswordLen = 128
 	maxLoginLen    = 256 // longer inputs are rejected before hashing (cheap DoS protection)
+	// reuseGrace is how long after a rotation the old refresh token still yields an access token (but no
+	// new refresh token) instead of being treated as stolen. It absorbs races between browser tabs and
+	// between replicas.
+	reuseGrace = 10 * time.Second
 )
 
 var (
@@ -80,7 +76,7 @@ var (
 
 // NewService creates the service.
 func NewService(deps Deps, opts ...ServiceOption) (*Service, error) {
-	s := &Service{Deps: deps, refreshTTL: 7 * 24 * time.Hour, reuseGrace: 10 * time.Second, minPassword: 10, now: time.Now}
+	s := &Service{Deps: deps, refreshTTL: 7 * 24 * time.Hour, now: time.Now}
 	for _, o := range opts {
 		o(s)
 	}
@@ -176,7 +172,7 @@ func (s *Service) Refresh(ctx context.Context, token string) (Session, error) {
 // normal rotation it is a harmless race (two tabs): the caller gets an access token but no new refresh
 // token. Later it indicates a leaked token, so every session of that user is ended.
 func (s *Service) handleRevoked(ctx context.Context, rec domain.RefreshToken, now time.Time) (Session, error) {
-	if rec.ReplacedBy != nil && now.Sub(*rec.RevokedAt) <= s.reuseGrace {
+	if rec.ReplacedBy != nil && now.Sub(*rec.RevokedAt) <= reuseGrace {
 		if u, err := s.Users.GetByID(ctx, rec.UserID); err == nil && !u.Disabled() {
 			return s.accessOnly(u)
 		}
@@ -220,9 +216,9 @@ func (s *Service) CreateUser(ctx context.Context, email, password string, role d
 	if _, err := mail.ParseAddress(email); err != nil || len(email) > 254 {
 		return domain.User{}, domain.NewError(domain.KindInvalid, "invalid_email", "the e-mail address is not valid")
 	}
-	if len(password) < s.minPassword || len(password) > maxPasswordLen {
+	if len(password) < minPasswordLen || len(password) > maxPasswordLen {
 		return domain.User{}, domain.NewError(domain.KindInvalid, "invalid_password",
-			fmt.Sprintf("the password must be %d to %d characters long", s.minPassword, maxPasswordLen))
+			fmt.Sprintf("the password must be %d to %d characters long", minPasswordLen, maxPasswordLen))
 	}
 	if !role.Valid() {
 		return domain.User{}, domain.NewError(domain.KindInvalid, "invalid_role", "the role must be \"user\" or \"admin\"")

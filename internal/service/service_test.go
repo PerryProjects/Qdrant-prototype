@@ -270,30 +270,6 @@ func TestSearchValidationAndUpstreamFailures(t *testing.T) {
 	}
 }
 
-func TestQueryCacheSkipsTheSidecar(t *testing.T) {
-	m := newMem()
-	s := searchService(m, service.WithQueryCache(16, time.Minute))
-	for _, q := range []string{"hund am strand", "hund   am strand", " hund am strand "} {
-		if _, err := s.Search(context.Background(), q, 3); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n := m.embedCalls.Load(); n != 1 {
-		t.Fatalf("whitespace variants of one query must share one embedding, sidecar called %d times", n)
-	}
-	if _, _ = s.Search(context.Background(), "katze", 3); m.embedCalls.Load() != 2 {
-		t.Fatal("a different query must be embedded")
-	}
-	// without a cache every search embeds
-	m2 := newMem()
-	s2 := searchService(m2)
-	_, _ = s2.Search(context.Background(), "x", 3)
-	_, _ = s2.Search(context.Background(), "x", 3)
-	if m2.embedCalls.Load() != 2 {
-		t.Fatal("no cache configured: every search must embed")
-	}
-}
-
 func TestReindexScopes(t *testing.T) {
 	m := newMem()
 	pending, indexed := uuid.New(), uuid.New()

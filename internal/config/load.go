@@ -6,14 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 )
 
-type loadOptions struct {
-	file  string
-	flags *pflag.FlagSet
-}
+type loadOptions struct{ file string }
 
 // LoadOption configures Load.
 type LoadOption func(*loadOptions)
@@ -21,10 +17,6 @@ type LoadOption func(*loadOptions)
 // WithFile reads an additional config file (yaml, json or toml, by extension). An explicitly
 // requested file that does not exist is an error.
 func WithFile(path string) LoadOption { return func(o *loadOptions) { o.file = path } }
-
-// WithFlags binds command-line flags whose names equal config keys (e.g. --log.level) with the
-// highest priority. Only flags the user actually set override other sources.
-func WithFlags(fs *pflag.FlagSet) LoadOption { return func(o *loadOptions) { o.flags = fs } }
 
 // Load builds the configuration. It does not validate; call Validate with the needs of the command.
 func Load(opts ...LoadOption) (*Config, error) {
@@ -45,16 +37,10 @@ func Load(opts ...LoadOption) (*Config, error) {
 			return nil, fmt.Errorf("config: reading %s: %w", o.file, err)
 		}
 	}
-	if o.flags != nil {
-		if err := v.BindPFlags(o.flags); err != nil {
-			return nil, fmt.Errorf("config: binding flags: %w", err)
-		}
-	}
 	var c Config
 	if err := v.UnmarshalExact(&c); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	c.HTTP.CORSOrigins = cleanList(c.HTTP.CORSOrigins)
 	c.HTTP.TrustedProxies = cleanList(c.HTTP.TrustedProxies)
 	if c.Log.Level == "" {
 		return nil, errors.New("config: log.level must not be empty")
@@ -84,9 +70,9 @@ func defaults() map[string]any {
 		"http.read_timeout":        2 * time.Minute,
 		"http.write_timeout":       2 * time.Minute,
 		"http.idle_timeout":        2 * time.Minute,
+		"http.shutdown_delay":      0 * time.Second,
 		"http.shutdown_timeout":    20 * time.Second,
 		"http.max_upload_bytes":    int64(25 << 20),
-		"http.cors_origins":        []string{},
 		"http.trusted_proxies":     []string{},
 
 		"auth.jwt_secret":         "",
@@ -128,8 +114,5 @@ func defaults() map[string]any {
 		"worker.batch_wait":   100 * time.Millisecond,
 		"worker.max_attempts": 5,
 		"worker.retry_delay":  30 * time.Second,
-
-		"search.cache_size": 1024,
-		"search.cache_ttl":  10 * time.Minute,
 	}
 }

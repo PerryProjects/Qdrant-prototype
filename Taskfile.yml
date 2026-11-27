@@ -1,0 +1,148 @@
+# https://taskfile.dev — run `task` to list the tasks.
+version: "3"
+
+vars:
+  # Atlas needs a throw-away "dev" database to compute diffs. The default starts one in Docker; override
+  # with any empty Postgres database: DEV_URL='postgres://u:p@host/atlas_dev?sslmode=disable&search_path=public' task db:diff -- add_x
+  # (settings such as DEV_URL, ATLAS, SWAGGER, POSTGRES_URL and GEN_DSN are read from the environment)
+  DEV_URL: '{{.DEV_URL | default "docker://postgres/17/dev?search_path=public"}}'
+  ATLAS: '{{.ATLAS | default "atlas"}}'
+  SWAGGER: '{{.SWAGGER | default "swagger"}}'
+  SPEC: internal/transport/rest/openapi/swagger.json
+
+tasks:
+  default:
+    silent: true
+    cmds: [task --list]
+
+  # ---- build ----------------------------------------------------------------------------------
+  build:
+    desc: Build the frontend and the imgsearch binary (the frontend is embedded)
+    deps: [web:build]
+    cmds:
+      - go build -trimpath -ldflags="-s -w" -o bin/imgsearch ./cmd/imgsearch
+
+  web:build:
+    desc: Build the Vue frontend into web/dist
+    dir: web
+    cmds:
+      - npm ci --no-audit --no-fund
+      - npm run build
+
+  web:dev:
+    desc: Vite dev server on :5173 (proxies /api to :8080)
+    dir: web
+    cmds: [npm run dev]
+
+  # ---- quality --------------------------------------------------------------------------------
+  test:
+    desc: Go unit tests with the race detector (database and queue tests are skipped)
+    cmds:
+      - go vet ./...
+      - go test -race ./...
+
+  test:integration:
+    desc: All Go tests against real services (needs TEST_DATABASE_URL and TEST_AMQP_URL; development services only!)
+    preconditions:
+      - sh: test -n "$TEST_DATABASE_URL" && test -n "$TEST_AMQP_URL"
+        msg: set TEST_DATABASE_URL (migrated Postgres, tests create throw-away schemas) and TEST_AMQP_URL (the queue tests DELETE the image.index* queues)
+    cmds:
+      - go test -race -count=1 ./...
+
+  test:rust:
+    desc: Rust sidecar tests (set ORT_DYLIB_PATH to libonnxruntime.so for the ONNX tests)
+    dir: embedder
+    cmds: [cargo test]
+
+  lint:
+    desc: gofmt, go vet, clippy and the frontend type check
+    cmds:
+      - 'test -z "$(gofmt -l cmd internal web)" || (gofmt -l cmd internal web; echo "gofmt needed"; exit 1)'
+      - go vet ./...
+      - cd embedder && cargo clippy --all-targets -- -D warnings
+      - cd web && npm run typecheck
+
+  staticcheck:
+    desc: Static analysis (unused code, deprecated APIs, likely bugs)
+    cmds:
+      - go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+
+  # ---- code generation ------------------------------------------------------------------------
+  gen:
+    desc: Regenerate everything generated (protobuf, gorm gen, OpenAPI)
+    cmds:
+      - task: gen:proto
+      - task: gen:db
+      - task: docs
+
+  gen:proto:
+    desc: Go gRPC code from proto/ (needs protoc, protoc-gen-go, protoc-gen-go-grpc)
+    cmds: [scripts/gen-proto.sh]
+
+  gen:db:
+    desc: gorm gen models and typed queries from a MIGRATED database (GEN_DSN, e.g. after `task db:apply`)
+    preconditions:
+      - sh: test -n "$GEN_DSN"
+        msg: set GEN_DSN to a Postgres database that has all migrations applied
+    cmds:
+      - go run ./internal/infra/postgres/gen
+
+  # ---- database (Atlas) -----------------------------------------------------------------------
+  db:diff:
+    desc: "Derive a new migration from db/schema.sql:  task db:diff -- add_something"
+    preconditions:
+      - sh: command -v {{.ATLAS}}
+        msg: Atlas CLI not found (https://atlasgo.io/getting-started#installation or the arigaio/atlas image)
+    cmds:
+      - "{{.ATLAS}} migrate diff {{.CLI_ARGS}} --env local --var 'dev_url={{.DEV_URL}}'"
+
+  db:apply:
+    desc: Apply pending migrations to POSTGRES_URL (Atlas needs sslmode in the URL, e.g. ?sslmode=disable)
+    preconditions:
+      - sh: test -n "$POSTGRES_URL"
+        msg: set POSTGRES_URL
+    cmds:
+      - '{{.ATLAS}} migrate apply --dir file://db/migrations --url "$POSTGRES_URL"'
+
+  db:status:
+    desc: Show which migrations are applied to POSTGRES_URL
+    cmds:
+      - '{{.ATLAS}} migrate status --dir file://db/migrations --url "$POSTGRES_URL"'
+
+  db:validate:
+    desc: Check db/migrations/atlas.sum (detects edited or missing migration files)
+    cmds:
+      - "{{.ATLAS}} migrate validate --dir file://db/migrations"
+
+  # ---- API docs (go-swagger) --------------------------------------------------------------------
+  docs:
+    desc: Generate the OpenAPI 2.0 spec from the handler annotations
+    cmds:
+      - "{{.SWAGGER}} generate spec -w internal/transport/rest -o {{.SPEC}} -m"
+      - "{{.SWAGGER}} validate {{.SPEC}}"
+
+  docs:check:
+    desc: Fail when the committed spec is stale (use in CI)
+    cmds:
+      - "{{.SWAGGER}} generate spec -w internal/transport/rest -o /tmp/imgsearch-swagger.json -m"
+      - 'diff -u {{.SPEC}} /tmp/imgsearch-swagger.json || (echo "spec is stale, run: task docs"; exit 1)'
+
+  docs:serve:
+    desc: Browse the API documentation locally
+    cmds:
+      - "{{.SWAGGER}} serve --flavor=swagger {{.SPEC}}"
+
+  # ---- docker -----------------------------------------------------------------------------------
+  model:download:
+    desc: Download the SigLIP 2 ONNX files into ./models
+    cmds: [scripts/download-model.sh]
+
+  up:
+    desc: Start the whole stack with Docker Compose (needs deploy/.env, see deploy/.env.example)
+    cmds:
+      - docker compose -f deploy/compose.yaml --env-file deploy/.env up --build
+
+  down:
+    desc: Stop the stack
+    cmds:
+      - docker compose -f deploy/compose.yaml --env-file deploy/.env down

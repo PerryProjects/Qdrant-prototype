@@ -9,13 +9,17 @@ import (
 	"go.uber.org/zap"
 )
 
-// errorBody is the JSON shape of every error response.
-type errorBody struct {
-	Error errorDetail `json:"error"`
+// ErrorResponse is the JSON shape of every error response.
+//
+// swagger:model ErrorResponse
+type ErrorResponse struct {
+	Error ErrorDetail `json:"error"`
 }
 
-type errorDetail struct {
-	Code    string `json:"code"`
+type ErrorDetail struct {
+	// Stable machine-readable identifier, e.g. invalid_credentials, rate_limited, too_large.
+	Code string `json:"code"`
+	// Human-readable explanation (English).
 	Message string `json:"message"`
 }
 
@@ -79,20 +83,20 @@ func newErrorHandler(log *zap.SugaredLogger) echo.HTTPErrorHandler {
 		}
 		var (
 			status = http.StatusInternalServerError
-			detail = errorDetail{Code: "internal", Message: "internal error"}
+			detail = ErrorDetail{Code: "internal", Message: "internal error"}
 		)
 		if de, ok := errors.AsType[*domain.Error](err); ok {
 			status = statusOf(de.Kind)
-			detail = errorDetail{Code: de.Code, Message: de.Message}
+			detail = ErrorDetail{Code: de.Code, Message: de.Message}
 			if de.Kind == domain.KindInternal {
-				detail = errorDetail{Code: "internal", Message: "internal error"}
+				detail = ErrorDetail{Code: "internal", Message: "internal error"}
 			}
 		} else if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			status = http.StatusRequestEntityTooLarge
-			detail = errorDetail{Code: "too_large", Message: "the request body is too large"}
+			detail = ErrorDetail{Code: "too_large", Message: "the request body is too large"}
 		} else if s := echo.StatusCode(err); s != 0 {
 			status = s
-			detail = errorDetail{Code: codeOfStatus(s), Message: http.StatusText(s)}
+			detail = ErrorDetail{Code: codeOfStatus(s), Message: http.StatusText(s)}
 			if he, ok := errors.AsType[*echo.HTTPError](err); ok && he.Message != "" && s < 500 {
 				detail.Message = he.Message
 			}
@@ -112,7 +116,7 @@ func newErrorHandler(log *zap.SugaredLogger) echo.HTTPErrorHandler {
 			_ = c.NoContent(status)
 			return
 		}
-		if jerr := c.JSON(status, errorBody{Error: detail}); jerr != nil {
+		if jerr := c.JSON(status, ErrorResponse{Error: detail}); jerr != nil {
 			log.Errorw("writing error response failed", "err", jerr)
 		}
 	}

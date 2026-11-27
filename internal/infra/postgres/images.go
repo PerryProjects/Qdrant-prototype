@@ -11,12 +11,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres/query"
+	"gorm.io/gen/field"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 // ImageRepo stores images and their indexing state.
-type ImageRepo struct{ db *gorm.DB }
+type ImageRepo struct{ q *query.Query }
 
 func notFound(what string) error {
 	return domain.NewError(domain.KindNotFound, "not_found", what+" not found")
@@ -25,7 +27,7 @@ func notFound(what string) error {
 // Insert adds a new pending image.
 func (r *ImageRepo) Insert(ctx context.Context, im domain.Image) error {
 	m := imageToModel(im)
-	if err := r.db.WithContext(ctx).Create(&m).Error; err != nil {
+	if err := r.q.Image.WithContext(ctx).Create(&m); err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return domain.NewError(domain.KindConflict, "image_exists", "an image with this key already exists").Wrap(err)
 		}
@@ -37,28 +39,28 @@ func (r *ImageRepo) Insert(ctx context.Context, im domain.Image) error {
 // UpsertByKey registers an existing S3 object (idempotent on s3_key) and returns its row.
 func (r *ImageRepo) UpsertByKey(ctx context.Context, im domain.Image) (domain.Image, error) {
 	m := imageToModel(im)
-	err := r.db.WithContext(ctx).Clauses(
+	err := r.q.Image.WithContext(ctx).Clauses(
 		clause.OnConflict{
 			Columns:   []clause.Column{{Name: "s3_key"}},
-			DoUpdates: clause.Assignments(map[string]any{"s3_key": gorm.Expr("EXCLUDED.s3_key")}), // no-op, makes RETURNING work
+			DoUpdates: clause.AssignmentColumns([]string{"s3_key"}), // s3_key = EXCLUDED.s3_key: a no-op that makes RETURNING work
 		},
 		clause.Returning{},
-	).Create(&m).Error
+	).Create(&m)
 	if err != nil {
 		return domain.Image{}, fmt.Errorf("postgres: upsert image: %w", err)
 	}
-	return m.toDomain(), nil
+	return imageToDomain(&m), nil
 }
 
 func (r *ImageRepo) Get(ctx context.Context, id uuid.UUID) (domain.Image, error) {
-	var m imageModel
-	if err := r.db.WithContext(ctx).First(&m, "id = ?", id).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return domain.Image{}, notFound("image")
-		}
+	m, err := r.q.Image.WithContext(ctx).Where(r.q.Image.ID.Eq(id)).First()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return domain.Image{}, notFound("image")
+	}
+	if err != nil {
 		return domain.Image{}, fmt.Errorf("postgres: get image: %w", err)
 	}
-	return m.toDomain(), nil
+	return imageToDomain(m), nil
 }
 
 // GetMany returns the rows for the given IDs, keyed by ID. Missing IDs are simply absent.
@@ -67,12 +69,12 @@ func (r *ImageRepo) GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID
 	if len(ids) == 0 {
 		return out, nil
 	}
-	var ms []imageModel
-	if err := r.db.WithContext(ctx).Where("id IN ?", ids).Find(&ms).Error; err != nil {
+	ms, err := r.q.Image.WithContext(ctx).Where(r.q.Image.ID.In(valuers(ids)...)).Find()
+	if err != nil {
 		return nil, fmt.Errorf("postgres: get images: %w", err)
 	}
 	for _, m := range ms {
-		out[m.ID] = m.toDomain()
+		out[m.ID] = imageToDomain(m)
 	}
 	return out, nil
 }
@@ -82,9 +84,9 @@ func (r *ImageRepo) MarkIndexed(ctx context.Context, ids []uuid.UUID, model stri
 	if len(ids) == 0 {
 		return nil
 	}
-	err := r.db.WithContext(ctx).Model(&imageModel{}).Where("id IN ?", ids).Updates(map[string]any{
-		"status": string(domain.StatusIndexed), "model": model, "error": nil, "indexed_at": gorm.Expr("now()"),
-	}).Error
+	_, err := r.q.Image.WithContext(ctx).Where(r.q.Image.ID.In(valuers(ids)...)).Updates(map[string]any{
+		"status": string(domain.StatusIndexed), "model": model, "error": "", "indexed_at": gorm.Expr("now()"),
+	})
 	if err != nil {
 		return fmt.Errorf("postgres: mark indexed: %w", err)
 	}
@@ -95,8 +97,8 @@ func (r *ImageRepo) MarkFailed(ctx context.Context, id uuid.UUID, msg string) er
 	if len(msg) > 1000 {
 		msg = msg[:1000]
 	}
-	err := r.db.WithContext(ctx).Model(&imageModel{}).Where("id = ?", id).
-		Updates(map[string]any{"status": string(domain.StatusFailed), "error": msg}).Error
+	_, err := r.q.Image.WithContext(ctx).Where(r.q.Image.ID.Eq(id)).
+		Updates(map[string]any{"status": string(domain.StatusFailed), "error": msg})
 	if err != nil {
 		return fmt.Errorf("postgres: mark failed: %w", err)
 	}
@@ -112,6 +114,8 @@ type cursor struct {
 func encodeCursor(c cursor) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(c.createdAt.UTC().Format(time.RFC3339Nano) + "|" + c.id.String()))
 }
+
+var errBadCursor = domain.NewError(domain.KindInvalid, "invalid_cursor", "the pagination cursor is invalid")
 
 func decodeCursor(s string) (cursor, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(s)
@@ -130,22 +134,21 @@ func decodeCursor(s string) (cursor, error) {
 	return cursor{createdAt: t, id: u}, nil
 }
 
-var errBadCursor = domain.NewError(domain.KindInvalid, "invalid_cursor", "the pagination cursor is invalid")
-
-// List returns images newest first. after is the opaque cursor from a previous call ("" for the
-// first page); next is empty on the last page.
+// List returns images newest first. after is the opaque cursor from a previous call ("" for the first
+// page); next is empty on the last page.
 func (r *ImageRepo) List(ctx context.Context, limit int, after string) (items []domain.Image, next string, err error) {
 	limit = min(max(limit, 1), 100)
-	q := r.db.WithContext(ctx).Order("created_at DESC, id DESC").Limit(limit + 1) // one extra row tells whether there is a next page
+	i := r.q.Image
+	q := i.WithContext(ctx).Order(i.CreatedAt.Desc(), i.ID.Desc()).Limit(limit + 1) // one extra row tells whether there is a next page
 	if after != "" {
 		c, err := decodeCursor(after)
 		if err != nil {
 			return nil, "", err
 		}
-		q = q.Where("(created_at, id) < (?, ?)", c.createdAt, c.id)
+		q = q.Where(field.NewUnsafeFieldRaw("(created_at, id) < (?, ?)", c.createdAt, c.id))
 	}
-	var ms []imageModel
-	if err := q.Find(&ms).Error; err != nil {
+	ms, err := q.Find()
+	if err != nil {
 		return nil, "", fmt.Errorf("postgres: list images: %w", err)
 	}
 	if len(ms) > limit {
@@ -153,25 +156,26 @@ func (r *ImageRepo) List(ctx context.Context, limit int, after string) (items []
 		next = encodeCursor(cursor{createdAt: ms[limit-1].CreatedAt, id: ms[limit-1].ID})
 	}
 	items = make([]domain.Image, len(ms))
-	for i, m := range ms {
-		items[i] = m.toDomain()
+	for k, m := range ms {
+		items[k] = imageToDomain(m)
 	}
 	return items, next, nil
 }
 
-// IDs iterates over all image IDs in ascending order, fetching them in pages. With onlyUnindexed
-// only pending and failed images are returned.
+// IDs iterates over all image IDs in ascending order, fetching them in pages. With onlyUnindexed only
+// pending and failed images are returned.
 func (r *ImageRepo) IDs(ctx context.Context, onlyUnindexed bool) iter.Seq2[uuid.UUID, error] {
 	const page = 500
 	return func(yield func(uuid.UUID, error) bool) {
+		i := r.q.Image
 		after := uuid.Nil
 		for {
-			q := r.db.WithContext(ctx).Model(&imageModel{}).Where("id > ?", after).Order("id").Limit(page)
+			q := i.WithContext(ctx).Where(i.ID.Gt(after)).Order(i.ID).Limit(page)
 			if onlyUnindexed {
-				q = q.Where("status <> ?", string(domain.StatusIndexed))
+				q = q.Where(i.Status.Neq(string(domain.StatusIndexed)))
 			}
 			var ids []uuid.UUID
-			if err := q.Pluck("id", &ids).Error; err != nil {
+			if err := q.Pluck(i.ID, &ids); err != nil {
 				yield(uuid.Nil, fmt.Errorf("postgres: list ids: %w", err))
 				return
 			}
@@ -190,16 +194,17 @@ func (r *ImageRepo) IDs(ctx context.Context, onlyUnindexed bool) iter.Seq2[uuid.
 
 // Stats returns the number of images per status (all statuses present, possibly zero).
 func (r *ImageRepo) Stats(ctx context.Context) (map[domain.ImageStatus]int, error) {
+	i := r.q.Image
 	var rows []struct {
 		Status string
 		N      int
 	}
-	if err := r.db.WithContext(ctx).Model(&imageModel{}).Select("status, count(*) AS n").Group("status").Scan(&rows).Error; err != nil {
+	if err := i.WithContext(ctx).Select(i.Status, i.ID.Count().As("n")).Group(i.Status).Scan(&rows); err != nil {
 		return nil, fmt.Errorf("postgres: stats: %w", err)
 	}
 	out := map[domain.ImageStatus]int{domain.StatusPending: 0, domain.StatusIndexed: 0, domain.StatusFailed: 0}
-	for _, r := range rows {
-		out[domain.ImageStatus(r.Status)] = r.N
+	for _, row := range rows {
+		out[domain.ImageStatus(row.Status)] = row.N
 	}
 	return out, nil
 }

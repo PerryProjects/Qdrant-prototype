@@ -25,7 +25,6 @@ type Issuer struct {
 	issuer   string
 	audience string
 	ttl      time.Duration
-	leeway   time.Duration
 	now      func() time.Time
 	parser   *jwt.Parser
 }
@@ -42,20 +41,20 @@ func WithAudience(aud string) IssuerOption { return func(i *Issuer) { i.audience
 // WithAccessTTL sets the token lifetime (default 15 minutes).
 func WithAccessTTL(d time.Duration) IssuerOption { return func(i *Issuer) { i.ttl = d } }
 
-// WithLeeway tolerates small clock differences when validating times (default 5 seconds).
-func WithLeeway(d time.Duration) IssuerOption { return func(i *Issuer) { i.leeway = d } }
-
 // WithClock replaces the time source (for tests).
 func WithClock(now func() time.Time) IssuerOption { return func(i *Issuer) { i.now = now } }
 
-const minSecretLen = 32
+const (
+	minSecretLen = 32
+	leeway       = 5 * time.Second // tolerated clock difference between replicas
+)
 
 // NewIssuer creates an Issuer. The secret must be at least 32 bytes.
 func NewIssuer(secret []byte, opts ...IssuerOption) (*Issuer, error) {
 	if len(secret) < minSecretLen {
 		return nil, fmt.Errorf("auth: JWT secret must be at least %d bytes", minSecretLen)
 	}
-	i := &Issuer{secret: secret, issuer: "imgsearch", audience: "imgsearch-web", ttl: 15 * time.Minute, leeway: 5 * time.Second, now: time.Now}
+	i := &Issuer{secret: secret, issuer: "imgsearch", audience: "imgsearch-web", ttl: 15 * time.Minute, now: time.Now}
 	for _, o := range opts {
 		o(i)
 	}
@@ -65,7 +64,7 @@ func NewIssuer(secret []byte, opts ...IssuerOption) (*Issuer, error) {
 		jwt.WithAudience(i.audience),
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
-		jwt.WithLeeway(i.leeway),
+		jwt.WithLeeway(leeway),
 		jwt.WithTimeFunc(i.now),
 	)
 	return i, nil

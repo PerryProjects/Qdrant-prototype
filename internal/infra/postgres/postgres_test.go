@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -14,59 +16,59 @@ import (
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
+	gormpg "gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
-// Integration tests: need TEST_DATABASE_URL (e.g. postgres://app:app@127.0.0.1:5432/images).
-// Every test gets its own throw-away schema.
-func setup(t *testing.T) (*postgres.Store, context.Context) {
+// Integration tests: need TEST_DATABASE_URL (e.g. postgres://app:app@127.0.0.1:5432/images). Every test gets
+// its own throw-away schema, created from the same Atlas migration files that production applies.
+func setup(t *testing.T) (*postgres.Store, *gorm.DB, context.Context) {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set")
 	}
 	ctx := context.Background()
-	deps := postgres.Deps{Log: logging.Nop()}
-	admin, err := postgres.Open(ctx, dsn, deps)
+	admin, err := gorm.Open(gormpg.Open(dsn), &gorm.Config{Logger: gormlogger.Discard})
 	if err != nil {
 		t.Fatal(err)
 	}
 	schema := "t_" + uuid.NewString()[:8]
-	if err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+	if err := admin.Exec("CREATE SCHEMA " + schema).Error; err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
-		admin.Close()
-	})
 	u, _ := url.Parse(dsn)
 	q := u.Query()
 	q.Set("search_path", schema)
 	u.RawQuery = q.Encode()
-	st, err := postgres.Open(ctx, u.String(), deps)
+	raw, err := gorm.Open(gormpg.Open(u.String()), &gorm.Config{Logger: gormlogger.Discard}) // no prepared statements: files hold several statements
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { st.Close() })
-	if err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
+	files, err := filepath.Glob("../../../db/migrations/*.sql")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("migration files not found: %v", err)
 	}
-	return st, ctx
-}
-
-func TestMigrateIsIdempotentAndConcurrencySafe(t *testing.T) {
-	st, ctx := setup(t)
-	var wg sync.WaitGroup
-	errs := make(chan error, 4)
-	for range 4 {
-		wg.Go(func() { errs <- st.Migrate(ctx) })
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
+	slices.Sort(files)
+	for _, f := range files {
+		sqlText, err := os.ReadFile(f)
 		if err != nil {
-			t.Fatalf("concurrent migrate: %v", err)
+			t.Fatal(err)
+		}
+		if err := raw.Exec(string(sqlText)).Error; err != nil {
+			t.Fatalf("applying %s: %v", f, err)
 		}
 	}
+	st, err := postgres.Open(ctx, u.String(), postgres.Deps{Log: logging.Nop()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		st.Close()
+		admin.Exec("DROP SCHEMA " + schema + " CASCADE")
+	})
+	return st, raw, ctx
 }
 
 func newImage(key string) domain.Image {
@@ -74,7 +76,7 @@ func newImage(key string) domain.Image {
 }
 
 func TestImageLifecycle(t *testing.T) {
-	st, ctx := setup(t)
+	st, _, ctx := setup(t)
 	repo := st.Images()
 	a := newImage("images/a")
 	if err := repo.Insert(ctx, a); err != nil {
@@ -135,7 +137,7 @@ func TestImageLifecycle(t *testing.T) {
 }
 
 func TestOwnerIsStored(t *testing.T) {
-	st, ctx := setup(t)
+	st, _, ctx := setup(t)
 	u, err := st.Users().Create(ctx, domain.User{ID: uuid.New(), Email: "o@example.com", PasswordHash: "x", Role: domain.RoleUser})
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +154,7 @@ func TestOwnerIsStored(t *testing.T) {
 }
 
 func TestListKeysetPaginationHandlesTimestampTies(t *testing.T) {
-	st, ctx := setup(t)
+	st, raw, ctx := setup(t)
 	repo := st.Images()
 	const n = 7
 	for i := range n {
@@ -161,7 +163,7 @@ func TestListKeysetPaginationHandlesTimestampTies(t *testing.T) {
 		}
 	}
 	// Give 5 images the identical timestamp: only the (created_at, id) tuple keeps paging correct.
-	if err := st.Exec(ctx, "UPDATE images SET created_at = '2026-01-01T00:00:00Z' WHERE s3_key IN ('k/0','k/1','k/2','k/3','k/4')"); err != nil {
+	if err := raw.Exec("UPDATE images SET created_at = '2026-01-01T00:00:00Z' WHERE s3_key IN ('k/0','k/1','k/2','k/3','k/4')").Error; err != nil {
 		t.Fatal(err)
 	}
 	seen := map[uuid.UUID]bool{}
@@ -199,7 +201,7 @@ func TestListKeysetPaginationHandlesTimestampTies(t *testing.T) {
 }
 
 func TestIDsIteratorPagesAndStopsEarly(t *testing.T) {
-	st, ctx := setup(t)
+	st, _, ctx := setup(t)
 	repo := st.Images()
 	var all []uuid.UUID
 	for i := range 1100 { // more than two internal pages
@@ -241,7 +243,7 @@ func TestIDsIteratorPagesAndStopsEarly(t *testing.T) {
 }
 
 func TestUsers(t *testing.T) {
-	st, ctx := setup(t)
+	st, _, ctx := setup(t)
 	users := st.Users()
 	u, err := users.Create(ctx, domain.User{ID: uuid.New(), Email: "a@example.com", PasswordHash: "h", Role: domain.RoleAdmin})
 	if err != nil || u.CreatedAt.IsZero() || u.Role != domain.RoleAdmin {
@@ -266,7 +268,7 @@ func TestUsers(t *testing.T) {
 }
 
 func TestRefreshTokenRotationIsAtomic(t *testing.T) {
-	st, ctx := setup(t)
+	st, _, ctx := setup(t)
 	u, _ := st.Users().Create(ctx, domain.User{ID: uuid.New(), Email: "t@example.com", PasswordHash: "h", Role: domain.RoleUser})
 	tokens := st.RefreshTokens()
 	old := domain.RefreshToken{ID: uuid.New(), UserID: u.ID, Hash: "hash-old", ExpiresAt: time.Now().Add(time.Hour)}
@@ -321,5 +323,51 @@ func TestRefreshTokenRotationIsAtomic(t *testing.T) {
 	}
 	if _, err := tokens.GetByHash(ctx, "hash-expired"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("expired token must be gone: %v", err)
+	}
+}
+
+func TestRateLimitCountsAtomicallyAcrossConnections(t *testing.T) {
+	st, raw, ctx := setup(t)
+	repo := st.RateLimits()
+
+	// 40 concurrent hits (as from several replicas): every count 1..40 must be handed out exactly once.
+	var wg sync.WaitGroup
+	counts := make(chan int, 40)
+	for range 40 {
+		wg.Go(func() {
+			n, err := repo.Hit(ctx, "login:203.0.113.5")
+			if err != nil {
+				t.Error(err)
+			}
+			counts <- n
+		})
+	}
+	wg.Wait()
+	close(counts)
+	seen := map[int]bool{}
+	for n := range counts {
+		if seen[n] {
+			t.Fatalf("count %d handed out twice: the counter is not atomic", n)
+		}
+		seen[n] = true
+	}
+	for i := 1; i <= 40; i++ {
+		if !seen[i] {
+			t.Fatalf("count %d missing", i)
+		}
+	}
+	if n, _ := repo.Hit(ctx, "login:203.0.113.6"); n != 1 {
+		t.Fatalf("another key starts at 1, got %d", n)
+	}
+
+	// stale windows are purged, the current one is kept
+	if err := raw.Exec("INSERT INTO rate_limits (key, window_start, hits) VALUES ('old', now() - interval '3 hours', 9)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if n, err := repo.DeleteStale(ctx); err != nil || n != 1 {
+		t.Fatalf("purged %d, %v; want exactly the stale row", n, err)
+	}
+	if n, _ := repo.Hit(ctx, "login:203.0.113.5"); n != 41 {
+		t.Fatalf("the current window must survive the purge, got %d", n)
 	}
 }

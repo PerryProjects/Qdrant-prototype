@@ -180,9 +180,8 @@ func TestIssuerRequiresStrongSecret(t *testing.T) {
 // ---- Service ------------------------------------------------------------------------------
 
 type memUsers struct {
-	mu    sync.Mutex
-	byID  map[uuid.UUID]domain.User
-	count int
+	mu   sync.Mutex
+	byID map[uuid.UUID]domain.User
 }
 
 func newMemUsers() *memUsers { return &memUsers{byID: map[uuid.UUID]domain.User{}} }

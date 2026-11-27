@@ -1,0 +1,724 @@
+{
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "schemes": [
+    "http",
+    "https"
+  ],
+  "swagger": "2.0",
+  "info": {
+    "description": "Upload images, let the ML pipeline index them and find them with a text query (German or English).\nErrors always use the shape {\"error\":{\"code\":\"...\",\"message\":\"...\"}} with a matching HTTP status.\n\nAuthentication: sign in with POST /auth/login to get a short-lived JWT access token and send it as\n\"Authorization: Bearer \u003ctoken\u003e\". The refresh token lives in an HttpOnly cookie; POST /auth/refresh\nexchanges it for a new access token and rotates it.",
+    "title": "Image search API",
+    "version": "1.0.0"
+  },
+  "basePath": "/api/v1",
+  "paths": {
+    "/admin/reindex": {
+      "post": {
+        "description": "Scope \"unindexed\" queues pending and failed images; \"all\" queues every image and forces a re-embedding\n(use after changing the embedding model).",
+        "tags": [
+          "admin"
+        ],
+        "summary": "Queue indexing jobs (admin only).",
+        "operationId": "reindex",
+        "parameters": [
+          {
+            "enum": [
+              "unindexed",
+              "all"
+            ],
+            "type": "string",
+            "default": "unindexed",
+            "x-go-name": "Scope",
+            "name": "scope",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/reindexResponse"
+          },
+          "400": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "401": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "403": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "503": {
+            "$ref": "#/responses/errorResponse"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/admin/stats": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Number of images per indexing state (admin only).",
+        "operationId": "adminStats",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/statsResponse"
+          },
+          "401": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "403": {
+            "$ref": "#/responses/errorResponse"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "description": "Returns a short-lived access token and sets the refresh token as an HttpOnly, SameSite=Strict cookie\n(refresh_token, path /api/v1/auth). Rate limited per client IP, shared by all replicas.",
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sign in with e-mail and password.",
+        "operationId": "login",
+        "parameters": [
+          {
+            "x-go-name": "Body",
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/LoginRequest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/sessionResponse"
+          },
+          "400": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "401": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "429": {
+            "$ref": "#/responses/errorResponse"
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "description": "Revokes the refresh token and clears the cookie. Always succeeds.",
+        "tags": [
+          "auth"
+        ],
+        "summary": "End the session.",
+        "operationId": "logout",
+        "responses": {
+          "204": {
+            "$ref": "#/responses/emptyResponse"
+          }
+        }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The signed-in account.",
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/userResponse"
+          },
+          "401": {
+            "$ref": "#/responses/errorResponse"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/auth/refresh": {
+      "post": {
+        "description": "The refresh token rotates: the response sets a new cookie. Presenting an already rotated token after a\nshort grace period ends all sessions of the user. Rate limited like login.",
+        "tags": [
+          "auth"
+        ],
+        "summary": "Exchange the refresh cookie for a new access token.",
+        "operationId": "refresh",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/sessionResponse"
+          },
+          "401": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "429": {
+            "$ref": "#/responses/errorResponse"
+          }
+        }
+      }
+    },
+    "/images": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "List images, newest first.",
+        "operationId": "listImages",
+        "parameters": [
+          {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer",
+            "format": "int64",
+            "default": 24,
+            "x-go-name": "Limit",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "x-go-name": "Cursor",
+            "description": "Cursor of the next page from the previous response.",
+            "name": "cursor",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/imageListResponse"
+          },
+          "400": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "401": {
+            "$ref": "#/responses/errorResponse"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "description": "Accepts JPEG, PNG, WebP and GIF up to the configured size. The type is detected from the content. The\nimage is indexed asynchronously: poll GET /images/{id} until the status is indexed or failed.",
+        "consumes": [
+          "multipart/form-data"
+        ],
+        "tags": [
+          "images"
+        ],
+        "summary": "Upload an image.",
+        "operationId": "uploadImage",
+        "parameters": [
+          {
+            "type": "file",
+            "x-go-name": "File",
+            "description": "The image file (required).",
+            "name": "file",
+            "in": "formData"
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/uploadResponse"
+          },
+          "400": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "401": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "413": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "415": {
+            "$ref": "#/responses/errorResponse"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/images/{id}": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Get one image with its indexing state and a download URL.",
+        "operationId": "getImage",
+        "parameters": [
+          {
+            "type": "string",
+            "x-go-name": "ID",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/imageResponse"
+          },
+          "400": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "401": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "404": {
+            "$ref": "#/responses/errorResponse"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "tags": [
+          "docs"
+        ],
+        "summary": "This API description (OpenAPI 2.0).",
+        "operationId": "openapi",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/openapiResponse"
+          }
+        }
+      }
+    },
+    "/search": {
+      "get": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Find images that match a text (German or English).",
+        "operationId": "search",
+        "parameters": [
+          {
+            "maxLength": 500,
+            "type": "string",
+            "x-go-name": "Q",
+            "description": "The search text, e.g. \"ein Hund am Strand\".",
+            "name": "q",
+            "in": "query",
+            "required": true
+          },
+          {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer",
+            "format": "int64",
+            "default": 24,
+            "x-go-name": "Limit",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/searchResponse"
+          },
+          "400": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "401": {
+            "$ref": "#/responses/errorResponse"
+          },
+          "503": {
+            "$ref": "#/responses/errorResponse"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "ErrorDetail": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "Stable machine-readable identifier, e.g. invalid_credentials, rate_limited, too_large.",
+          "type": "string",
+          "x-go-name": "Code"
+        },
+        "message": {
+          "description": "Human-readable explanation (English).",
+          "type": "string",
+          "x-go-name": "Message"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "title": "ErrorResponse is the JSON shape of every error response.",
+      "properties": {
+        "error": {
+          "$ref": "#/definitions/ErrorDetail"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    },
+    "Image": {
+      "type": "object",
+      "title": "Image is a stored image with its indexing state and a short-lived download URL.",
+      "properties": {
+        "content_type": {
+          "type": "string",
+          "x-go-name": "ContentType"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "CreatedAt"
+        },
+        "error": {
+          "description": "Failure reason when status is \"failed\".",
+          "type": "string",
+          "x-go-name": "Error"
+        },
+        "filename": {
+          "type": "string",
+          "x-go-name": "Filename"
+        },
+        "id": {
+          "type": "string",
+          "x-go-name": "ID"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "SizeBytes"
+        },
+        "status": {
+          "description": "pending until the worker has embedded the image.",
+          "type": "string",
+          "enum": [
+            "pending",
+            "indexed",
+            "failed"
+          ],
+          "x-go-name": "Status"
+        },
+        "url": {
+          "description": "Presigned URL on the object store; valid for a few minutes. Do not send the bearer token to it.",
+          "type": "string",
+          "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    },
+    "ImageList": {
+      "type": "object",
+      "title": "ImageList is one page of images, newest first.",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Image"
+          },
+          "x-go-name": "Items"
+        },
+        "next_cursor": {
+          "description": "Opaque cursor of the next page; omitted on the last page.",
+          "type": "string",
+          "x-go-name": "NextCursor"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    },
+    "LoginRequest": {
+      "type": "object",
+      "title": "LoginRequest are the credentials of a sign-in.",
+      "required": [
+        "email",
+        "password"
+      ],
+      "properties": {
+        "email": {
+          "type": "string",
+          "x-go-name": "Email",
+          "example": "admin@example.com"
+        },
+        "password": {
+          "type": "string",
+          "x-go-name": "Password"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    },
+    "ReindexResponse": {
+      "type": "object",
+      "title": "ReindexResponse reports how many indexing jobs were queued.",
+      "properties": {
+        "enqueued": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Enqueued"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "unindexed",
+            "all"
+          ],
+          "x-go-name": "Scope"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    },
+    "SearchHit": {
+      "type": "object",
+      "title": "SearchHit is one search result.",
+      "properties": {
+        "content_type": {
+          "type": "string",
+          "x-go-name": "ContentType"
+        },
+        "filename": {
+          "type": "string",
+          "x-go-name": "Filename"
+        },
+        "id": {
+          "type": "string",
+          "x-go-name": "ID"
+        },
+        "score": {
+          "description": "Cosine similarity between the query and the image; higher is better.",
+          "type": "number",
+          "format": "float",
+          "x-go-name": "Score"
+        },
+        "url": {
+          "type": "string",
+          "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    },
+    "SearchResponse": {
+      "type": "object",
+      "title": "SearchResponse lists the best matches, best first.",
+      "properties": {
+        "model": {
+          "description": "Embedding model that produced the indexed vectors.",
+          "type": "string",
+          "x-go-name": "Model"
+        },
+        "query": {
+          "type": "string",
+          "x-go-name": "Query"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SearchHit"
+          },
+          "x-go-name": "Results"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    },
+    "SessionResponse": {
+      "description": "it is set as an HttpOnly cookie named refresh_token.",
+      "type": "object",
+      "title": "SessionResponse carries the short-lived access token. The refresh token is never part of the body;",
+      "properties": {
+        "access_token": {
+          "description": "JWT to send as \"Authorization: Bearer \u003ctoken\u003e\".",
+          "type": "string",
+          "x-go-name": "AccessToken"
+        },
+        "expires_in": {
+          "description": "Lifetime of the access token in seconds.",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ExpiresIn",
+          "example": 900
+        },
+        "token_type": {
+          "type": "string",
+          "x-go-name": "TokenType",
+          "example": "Bearer"
+        },
+        "user": {
+          "$ref": "#/definitions/UserInfo"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    },
+    "StatsResponse": {
+      "type": "object",
+      "title": "StatsResponse counts images per indexing state.",
+      "properties": {
+        "failed": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Failed"
+        },
+        "indexed": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Indexed"
+        },
+        "pending": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Pending"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    },
+    "UploadResponse": {
+      "type": "object",
+      "title": "UploadResponse acknowledges an upload. Indexing happens asynchronously.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "x-go-name": "ID"
+        },
+        "queued": {
+          "description": "False when the image is stored but the job could not be queued; POST /admin/reindex picks it up.",
+          "type": "boolean",
+          "x-go-name": "Queued"
+        },
+        "status": {
+          "type": "string",
+          "x-go-name": "Status",
+          "example": "pending"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    },
+    "UserInfo": {
+      "type": "object",
+      "title": "UserInfo describes the signed-in account.",
+      "properties": {
+        "email": {
+          "type": "string",
+          "x-go-name": "Email",
+          "example": "admin@example.com"
+        },
+        "id": {
+          "type": "string",
+          "x-go-name": "ID",
+          "example": "9681fef1-65c8-4617-b987-e45b062ca3dc"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "user",
+            "admin"
+          ],
+          "x-go-name": "Role"
+        }
+      },
+      "x-go-package": "github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+    }
+  },
+  "responses": {
+    "emptyResponse": {
+      "description": ""
+    },
+    "errorResponse": {
+      "description": "",
+      "schema": {
+        "$ref": "#/definitions/ErrorResponse"
+      }
+    },
+    "imageListResponse": {
+      "description": "",
+      "schema": {
+        "$ref": "#/definitions/ImageList"
+      }
+    },
+    "imageResponse": {
+      "description": "",
+      "schema": {
+        "$ref": "#/definitions/Image"
+      }
+    },
+    "openapiResponse": {
+      "description": ""
+    },
+    "reindexResponse": {
+      "description": "",
+      "schema": {
+        "$ref": "#/definitions/ReindexResponse"
+      }
+    },
+    "searchResponse": {
+      "description": "",
+      "schema": {
+        "$ref": "#/definitions/SearchResponse"
+      }
+    },
+    "sessionResponse": {
+      "description": "",
+      "schema": {
+        "$ref": "#/definitions/SessionResponse"
+      }
+    },
+    "statsResponse": {
+      "description": "",
+      "schema": {
+        "$ref": "#/definitions/StatsResponse"
+      }
+    },
+    "uploadResponse": {
+      "description": "",
+      "schema": {
+        "$ref": "#/definitions/UploadResponse"
+      }
+    },
+    "userResponse": {
+      "description": "",
+      "schema": {
+        "$ref": "#/definitions/UserInfo"
+      }
+    }
+  },
+  "securityDefinitions": {
+    "bearer": {
+      "description": "Enter \"Bearer \" followed by the access token.",
+      "type": "apiKey",
+      "name": "Authorization",
+      "in": "header"
+    }
+  }
+}

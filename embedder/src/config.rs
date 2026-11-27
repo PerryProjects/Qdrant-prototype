@@ -11,7 +11,7 @@ pub enum Device {
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// HTTP: health, info and single-item debug endpoints.
+    /// HTTP: health, info and statistics.
     pub listen_addr: String,
     /// gRPC: the API used by the Go services.
     pub grpc_addr: String,
@@ -34,7 +34,6 @@ pub struct Config {
     pub device: Device,
     pub cuda_device_id: i32,
     pub intra_threads: usize,
-    pub max_image_bytes: usize,
     /// Upper bound of items per ONNX Runtime call; concurrent requests are coalesced up to this size.
     /// 1 disables batching.
     pub max_batch_size: usize,
@@ -122,7 +121,6 @@ impl Config {
             device,
             cuda_device_id: parse_env("CUDA_DEVICE_ID", 0)?,
             intra_threads: parse_env("INTRA_THREADS", 0)?,
-            max_image_bytes: parse_env("MAX_IMAGE_BYTES", 25 * 1024 * 1024)?,
             max_batch_size: parse_env("MAX_BATCH_SIZE", 16)?,
             batch_max_wait_ms: parse_env("BATCH_MAX_WAIT_MS", 5)?,
             max_request_items: parse_env("MAX_REQUEST_ITEMS", 64)?,

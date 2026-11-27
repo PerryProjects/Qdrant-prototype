@@ -26,6 +26,9 @@ func (h *handlers) healthz(c *echo.Context) error {
 }
 
 func (h *handlers) readyz(c *echo.Context) error {
+	if h.draining.Load() {
+		return domain.NewError(domain.KindUnavailable, "shutting_down", "the service is shutting down")
+	}
 	if h.deps.Ready != nil {
 		ctx, cancel := context.WithTimeout(c.Request().Context(), 2*time.Second)
 		defer cancel()
@@ -35,6 +38,10 @@ func (h *handlers) readyz(c *echo.Context) error {
 		}
 	}
 	return c.JSON(http.StatusOK, map[string]string{"status": "ready"})
+}
+
+func (h *handlers) openapi(c *echo.Context) error {
+	return c.Blob(http.StatusOK, echo.MIMEApplicationJSON, openAPISpec)
 }
 
 // ---- auth ----
@@ -54,7 +61,7 @@ func (h *handlers) clearRefreshCookie(c *echo.Context) {
 }
 
 func (h *handlers) login(c *echo.Context) error {
-	var req loginRequest
+	var req LoginRequest
 	if err := c.Bind(&req); err != nil {
 		return err
 	}
@@ -67,7 +74,7 @@ func (h *handlers) login(c *echo.Context) error {
 	}
 	h.setRefreshCookie(c, sess.RefreshToken, sess.RefreshExpires)
 	c.Response().Header().Set("Cache-Control", "no-store")
-	return c.JSON(http.StatusOK, toSessionDTO(sess))
+	return c.JSON(http.StatusOK, toSessionResponse(sess))
 }
 
 func (h *handlers) refresh(c *echo.Context) error {
@@ -86,7 +93,7 @@ func (h *handlers) refresh(c *echo.Context) error {
 		h.setRefreshCookie(c, sess.RefreshToken, sess.RefreshExpires)
 	}
 	c.Response().Header().Set("Cache-Control", "no-store")
-	return c.JSON(http.StatusOK, toSessionDTO(sess))
+	return c.JSON(http.StatusOK, toSessionResponse(sess))
 }
 
 func (h *handlers) logout(c *echo.Context) error {
@@ -109,7 +116,7 @@ func (h *handlers) me(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, toUserDTO(u))
+	return c.JSON(http.StatusOK, toUserInfo(u))
 }
 
 // ---- images ----
@@ -138,7 +145,7 @@ func (h *handlers) upload(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusAccepted, uploadDTO{ID: res.ID.String(), Status: string(domain.StatusPending), Queued: res.Queued})
+	return c.JSON(http.StatusAccepted, UploadResponse{ID: res.ID.String(), Status: string(domain.StatusPending), Queued: res.Queued})
 }
 
 // cleanFilename keeps only the base name, valid UTF-8, no control characters, at most 255 bytes.
@@ -170,9 +177,9 @@ func (h *handlers) listImages(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	out := imageListDTO{Items: make([]imageDTO, len(items)), NextCursor: next}
+	out := ImageList{Items: make([]Image, len(items)), NextCursor: next}
 	for i, it := range items {
-		out.Items[i] = toImageDTO(it)
+		out.Items[i] = toImage(it)
 	}
 	return c.JSON(http.StatusOK, out)
 }
@@ -186,7 +193,7 @@ func (h *handlers) getImage(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, toImageDTO(v))
+	return c.JSON(http.StatusOK, toImage(v))
 }
 
 // ---- search ----
@@ -200,7 +207,7 @@ func (h *handlers) search(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, toSearchDTO(res))
+	return c.JSON(http.StatusOK, toSearchResponse(res))
 }
 
 // ---- admin ----
@@ -210,7 +217,7 @@ func (h *handlers) stats(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, statsDTO{Pending: st[domain.StatusPending], Indexed: st[domain.StatusIndexed], Failed: st[domain.StatusFailed]})
+	return c.JSON(http.StatusOK, StatsResponse{Pending: st[domain.StatusPending], Indexed: st[domain.StatusIndexed], Failed: st[domain.StatusFailed]})
 }
 
 func (h *handlers) reindex(c *echo.Context) error {
@@ -219,5 +226,5 @@ func (h *handlers) reindex(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusAccepted, reindexDTO{Enqueued: n, Scope: string(scope)})
+	return c.JSON(http.StatusAccepted, ReindexResponse{Enqueued: n, Scope: string(scope)})
 }
