@@ -62,6 +62,25 @@ imgsearch import --prefix photos/     register existing S3 objects and queue the
 imgsearch user create --email … [--role user|admin] [--password-stdin]
 ----
 
+== Demo
+
+Real binary, Postgres, RabbitMQ and MinIO. Two things differ from a real deployment, because the SigLIP 2 files
+could not be downloaded where these were recorded: the sidecar runs tiny synthetic test models, and Qdrant is an
+in-memory fake. **The search ranking in the second recording is therefore arbitrary**; with SigLIP 2 it is semantic.
+The UI is in German and the images are generated patterns.
+
+.Sign in, upload, watch the status change to "indexiert", browse the library
+image::docs/img/ui-upload.gif[Upload and indexing,800]
+
+.Text search (the ranking is arbitrary with the test models)
+image::docs/img/ui-search.gif[Text search,800]
+
+.CLI: create a user, register existing S3 objects and queue them for indexing (typing is simulated, output is real)
+image::docs/img/cli.gif[CLI,800]
+
+The recordings are reproducible with `scripts/demo/` (`make-images.py`, `record.cjs`, `to-gif.sh`, `cli-gif.py`; the
+scripts need Playwright, ffmpeg and Pillow).
+
 == Layout
 
 Dependencies point down: `cli` → `app` → `transport` / `service` / `worker` → `domain`. Only `app` wires the `infra/*`
