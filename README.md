@@ -81,10 +81,10 @@ Ohne gebautes Frontend läuft die API trotzdem; `/` antwortet dann mit einem Hin
 |---|---|
 | `task build` · `task web:build` · `task web:dev` | Binary mit eingebettetem Frontend · Frontend · Vite-Devserver |
 | `task test` · `task test:integration` · `task test:rust` | Unit-Tests (`-race`) · mit echtem Postgres/RabbitMQ · Sidecar |
-| `task lint` · `task staticcheck` | gofmt, vet, clippy, vue-tsc · statische Analyse |
+| `task lint` · `task lint:go` | alles (Go, clippy, vue-tsc) · nur golangci-lint mit der [maratori-Config](https://github.com/maratori/golangci-lint-config) |
 | `task gen` | alles Generierte: `gen:proto`, `gen:db` (gorm gen), `docs` (OpenAPI) |
 | `task db:diff -- name` · `db:apply` · `db:status` · `db:validate` | Atlas |
-| `task docs` · `docs:check` · `docs:serve` | OpenAPI erzeugen · auf Drift prüfen (CI) · lokal ansehen |
+| `task docs` · `docs:check` · `docs:validate` | OpenAPI mit [swag](https://github.com/swaggo/swag) erzeugen · auf Drift prüfen (CI) · gegen Swagger 2.0 validieren |
 | `task up` · `task down` · `task model:download` | Compose · Modell laden |
 
 ## Datenbank: Atlas und gorm gen
@@ -112,10 +112,13 @@ Fehler haben immer die Form `{"error":{"code":"…","message":"…"}}`; das Fron
 Geschützte Routen brauchen `Authorization: Bearer <access_token>`. Anonyme Aufrufe unbekannter Pfade unter `/api/v1`
 bekommen ebenfalls 401 (die Auth-Middleware greift für den ganzen Präfix).
 
-Die Beschreibung (OpenAPI 2.0) wird mit **go-swagger** aus den Annotationen in `internal/transport/rest/openapi.go`
-erzeugt, ist eingebettet und liegt unter **`GET /api/v1/openapi.json`**. `task docs` erzeugt und validiert sie,
-`task docs:serve` zeigt sie im Browser. Ein Test vergleicht die registrierten Routen mit der Spec und schlägt fehl, wenn
-beide auseinanderlaufen. (go-swagger kann nur OpenAPI 2.0, nicht 3.x.)
+Die Beschreibung (OpenAPI 2.0) wird mit **[swag](https://github.com/swaggo/swag)** (v1.16.6) aus den Annotationen
+erzeugt: allgemeine Angaben in `internal/transport/rest/openapi.go`, je Endpunkt ein Kommentarblock direkt am Handler
+(`handlers.go`), die Typen sind die DTOs in `dto.go`/`errors.go`. Die Spec ist eingebettet und liegt unter
+**`GET /api/v1/openapi.json`**. `task docs` formatiert die Annotationen (`swag fmt`) und erzeugt `openapi/swagger.json`,
+`task docs:check` schlägt fehl, wenn die eingecheckte Datei veraltet ist, `task docs:validate` prüft sie gegen
+Swagger 2.0 (dafür wird go-swagger v0.36.8 nur als Validator genutzt). Zusätzlich vergleicht ein Test die registrierten Routen mit
+der ausgelieferten Spec und schlägt fehl, wenn beide auseinanderlaufen. (swag erzeugt OpenAPI 2.0, nicht 3.x.)
 
 | Methode, Pfad | Rolle | |
 |---|---|---|
@@ -282,7 +285,7 @@ eingebetteter Migrationsläufer, ungenutzte Optionen, Frontend-Mock, Debug-Endpu
 task test                 # Unit-Tests mit -race; DB-/Queue-Tests werden ohne die Variablen übersprungen
 TEST_DATABASE_URL=postgres://app:app@127.0.0.1:5432/images TEST_AMQP_URL=amqp://guest:guest@127.0.0.1:5672/ task test:integration
 ORT_DYLIB_PATH=/pfad/zu/libonnxruntime.so task test:rust     # echte ONNX-Inferenz mit Mini-Modellen
-task lint && task staticcheck && task docs:check
+task lint && task docs:check
 ```
 
 Vorsicht: Die Queue-Tests löschen die Queues `image.index*`, nutze nur Entwicklungs-Broker.
@@ -290,14 +293,27 @@ Vorsicht: Die Queue-Tests löschen die Queues `image.index*`, nutze nur Entwickl
 ## Was geprüft wurde, und was nicht
 
 **Geprüft (lokal, ohne Docker):**
-* 92 Go-Tests mit `-race`, davon Integrationstests gegen echtes Postgres 16 (Atlas-Migrationsdateien, Keyset-Paginierung mit
-  Zeitstempel-Gleichstand, atomare Token-Rotation, atomarer Rate-Limit-Zähler unter Nebenläufigkeit) und echtes RabbitMQ.
-  `staticcheck`, `go vet`, `clippy -D warnings` und `vue-tsc` sind sauber.
-* **Atlas:** Die Baseline wurde von Atlas aus `db/schema.sql` abgeleitet, `migrate apply` auf einer leeren Datenbank liefert
-  ein Schema, das (`pg_dump`) identisch zu `schema.sql` ist, ein zweites `apply` ist ein No-op, `migrate diff` meldet „synced“.
-  Das **aktuelle** Atlas-SDK (v1.4.0) validiert die `atlas.sum`, und eine manipulierte Migration wird erkannt.
+* 98 Go-Testfunktionen (103 bestandene Tests inkl. Untertests) mit `-race`, davon Integrationstests gegen echtes Postgres 16
+  (Atlas-Migrationsdateien, Keyset-Paginierung mit Zeitstempel-Gleichstand, atomare Token-Rotation, atomarer Rate-Limit-Zähler
+  unter Nebenläufigkeit) und echtes RabbitMQ. Die Tests laufen parallel (`t.Parallel()`); Ausnahmen mit Begründung: Tests mit
+  `t.Setenv` und die RabbitMQ-Tests (feste Queue-Namen). Die Postgres-Tests nutzen je Test ein eigenes Schema.
+* **Keine Geheimnisse in Logs:** Der gorm-Logger gibt SQL nur mit Platzhaltern aus (`$1`, `$2`, …), nie mit gebundenen Werten wie
+  E-Mail-Adressen oder Passwort-Hashes, und Unique-Verletzungen (werden zu `409`) werden nicht als Fehler geloggt. Das ist durch einen
+  Test abgesichert, der ohne den Fix fehlschlägt. (Beim Smoke-Test des CLI fiel auf, dass vorher der Hash im Fehlerlog stand.)
+* **golangci-lint** v2.15.0 mit der Config von [maratori](https://github.com/maratori/golangci-lint-config) (`.golangci.yml`):
+  `golangci-lint run` und `golangci-lint fmt --diff` melden 0 Befunde, `go vet`, `staticcheck` und `gosec` sind darin enthalten.
+  Die Config weicht vom Upstream (Stand `main` zum Zeitpunkt der Übernahme) nur in zwei Zeilen ab: Modulpfad für `goimports`
+  und der aktivierte `swaggo`-Formatter. Es gibt genau sechs `//nolint`, jeweils mit Begründung: Defaults-Tabelle (`mnd`), die
+  Argon2-Konvertierung nach Bereichsprüfung und die konfigurierbare `Secure`-Cookie-Flagge (`gosec`), zwei Testgruppen
+  (`paralleltest`). Außerdem sind `clippy -D warnings` und `vue-tsc` sauber.
+* **Atlas (offizielles Binary, community v1.4.1):** Das Binary stammt aus dem offiziellen Image `arigaio/atlas:latest-community`
+  (extrahiert, weil `release.ariga.io` hier gesperrt ist; es meldet `v1.4.1-d1a2358-canary`). Damit geprüft: `task db:validate`,
+  `task db:apply` auf einer leeren Postgres-16-Datenbank (1 Migration, 10 Statements), ein zweites `apply` ist ein No-op,
+  `task db:status` meldet „OK“, `task db:diff` meldet „synced with the desired state“. Das Anwendungsschema ist (`pg_dump`, ohne Atlas'
+  eigene Revisionstabelle) identisch zu `schema.sql`; eine nachträglich geänderte Migration wird über `atlas.sum` erkannt
+  (`task db:validate` schlägt fehl).
 * **gorm gen:** der Generator läuft gegen die migrierte Datenbank, ein zweiter Lauf ist byte-identisch (`task gen:db`).
-* **go-swagger:** `swagger validate` bestätigt Swagger 2.0; der Drift-Test erkennt eine undokumentierte Route (live gegengeprüft).
+* **swag:** `task docs` erzeugt die Spec reproduzierbar (`docs:check` ohne Abweichung), alle 11 Endpunkte haben eine `operationId`; der Drift-Test vergleicht Router und ausgelieferte Spec.
 * **Pod-Sicherheit mit zwei API-Replikas und mehreren Workern auf einer Maschine** gegen dieselben Backends: gleichzeitiger Start
   gegen leere Benutzertabelle (genau ein Admin), Login auf A / Refresh auf B (Cookie-Rotation und JWTs gelten auf beiden),
   Wiederverwendung eines gestohlenen Tokens auf A beendet die Sitzung auf B, Uploads über A und B (40 Bilder, alle indexiert, beide
@@ -310,11 +326,12 @@ Vorsicht: Die Queue-Tests löschen die Queues `image.index*`, nutze nur Entwickl
   CSP von der fremden S3-Origin, keine CSP-Verstöße, keine Konsolenfehler.
 
 **Nicht geprüft:**
-* **Die aktuelle Atlas-CLI.** Das Binary ist hier nicht beschaffbar (`release.ariga.io` gesperrt; `go install ariga.io/atlas/cmd/atlas`
-  liefert nur eine Version von 2023, die mit Postgres 16 nicht funktioniert). Baseline, `diff`, `apply` und `status` liefen mit einer
-  **lokal gepatchten alten CLI** (nur im Scratchpad, nicht im Repo). Dass das Atlas-**SDK** v1.4.0 die erzeugte `atlas.sum` akzeptiert und dass das
-  Schema identisch ist, spricht dafür, dass die aktuelle CLI die Dateien so liest. Der Lauf von `arigaio/atlas` in Docker/Kubernetes
-  (`deploy/Dockerfile.migrate`, `migrate`-Dienst) und `task db:*` mit der offiziellen CLI sind **ungetestet** (die Image-Tags existieren).
+* **Atlas im Container:** Der Lauf von `arigaio/atlas` in Docker/Kubernetes (`deploy/Dockerfile.migrate`, `migrate`-Dienst) ist
+  **ungetestet**; geprüft wurde das Binary aus dem Image direkt auf dem Host, nicht das Image selbst. `task db:diff` lief mit einer
+  lokalen Wegwerf-Datenbank (`DEV_URL`), nicht mit der Standardeinstellung `docker://postgres/17/dev`.
+* **golangci-lint-Binary:** `task lint:go` baut golangci-lint aus dem Quelltext (`go run …@v2.15.0`) mit der Go-Version des Projekts
+  (1.27.1) und prüft daher nur, was das Projekt von Go 1.27 verlangt; ein vorgebautes älteres Binary (v2.5.0, Go 1.25) verweigert
+  das Laden des Projekts. Ob es vorgebaute Release-Binaries mit Go 1.27 gibt, habe ich nicht geprüft.
 * **Kubernetes selbst:** keine Manifeste, kein Cluster; „Pod-sicher“ ist an mehreren Prozessen auf einer Maschine belegt, nicht an echten Pods
   (Probes, `terminationGracePeriodSeconds`, Ingress/`X-Forwarded-For`, `emptyDir` sind nicht erprobt).
 * **Echtes SigLIP-2-Modell**, **echtes Qdrant** (nur ein eigener In-Memory-Fake), Preprocessing-Parität zur Python-Referenz,

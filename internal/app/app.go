@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"slices"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/perryprojects/qdrant-prototype/internal/auth"
 	"github.com/perryprojects/qdrant-prototype/internal/config"
@@ -20,7 +23,13 @@ import (
 	"github.com/perryprojects/qdrant-prototype/internal/service"
 	"github.com/perryprojects/qdrant-prototype/internal/transport/rest"
 	"github.com/perryprojects/qdrant-prototype/internal/worker"
-	"go.uber.org/zap"
+)
+
+const (
+	defaultWaitTimeout  = 90 * time.Second // how long a backend may take to come up
+	embedderWaitTimeout = 5 * time.Minute  // the sidecar loads the model first, so it gets longer
+	retryBackoffFactor  = 2
+	maxRetryDelay       = 8 * time.Second
 )
 
 // Container holds the opened backends. Fields are nil unless the matching Option was given.
@@ -70,7 +79,7 @@ func WithWaitTimeout(d time.Duration) Option { return func(p *plan) { p.waitTime
 // New connects to the selected backends. Backends start in arbitrary order under docker compose, so
 // each is retried with backoff before giving up.
 func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts ...Option) (*Container, error) {
-	p := plan{waitTimeout: 90 * time.Second}
+	p := plan{waitTimeout: defaultWaitTimeout}
 	for _, o := range opts {
 		o(&p)
 	}
@@ -81,7 +90,8 @@ func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts .
 	}
 
 	if p.postgres {
-		err := retry(ctx, log, "postgres", p.waitTimeout, func(ctx context.Context) (err error) {
+		err := retry(ctx, log, "postgres", p.waitTimeout, func(ctx context.Context) error {
+			var err error
 			c.Store, err = postgres.Open(ctx, cfg.Postgres.URL, postgres.Deps{Log: log},
 				postgres.WithMaxOpenConns(cfg.Postgres.MaxOpenConns),
 				postgres.WithMaxIdleConns(cfg.Postgres.MaxIdleConns),
@@ -99,12 +109,18 @@ func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts .
 	if p.blobs {
 		pubEndpoint, pubSSL := cfg.PublicS3Endpoint()
 		var err error
-		c.Blobs, err = s3.New(cfg.S3.Endpoint, cfg.S3.Bucket, s3.Credentials{AccessKey: cfg.S3.AccessKey, SecretKey: cfg.S3.SecretKey},
-			s3.WithRegion(cfg.S3.Region), s3.WithSSL(cfg.S3.UseSSL), s3.WithPublicEndpoint(pubEndpoint, pubSSL))
+		c.Blobs, err = s3.New(
+			cfg.S3.Endpoint,
+			cfg.S3.Bucket,
+			s3.Credentials{AccessKey: cfg.S3.AccessKey, SecretKey: cfg.S3.SecretKey},
+			s3.WithRegion(cfg.S3.Region),
+			s3.WithSSL(cfg.S3.UseSSL),
+			s3.WithPublicEndpoint(pubEndpoint, pubSSL),
+		)
 		if err != nil {
 			return fail(err)
 		}
-		if err := retry(ctx, log, "s3", p.waitTimeout, c.Blobs.EnsureBucket); err != nil {
+		if err = retry(ctx, log, "s3", p.waitTimeout, c.Blobs.EnsureBucket); err != nil {
 			return fail(err)
 		}
 	}
@@ -115,23 +131,30 @@ func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts .
 			return fail(err)
 		}
 		c.closers = append(c.closers, func() { _ = c.Embedder.Close() })
-		err = retry(ctx, log, "embedder", max(p.waitTimeout, 5*time.Minute), func(ctx context.Context) error {
-			info, err := c.Embedder.Info(ctx)
+		err = retry(ctx, log, "embedder", max(p.waitTimeout, embedderWaitTimeout), func(ctx context.Context) error {
+			info, infoErr := c.Embedder.Info(ctx)
 			c.Model, c.Dim = info.Model, info.Dim
-			return err
+			return infoErr
 		})
 		if err != nil {
 			return fail(err)
 		}
 		c.Vectors = qdrant.New(cfg.Qdrant.URL, cfg.Qdrant.Collection, qdrant.WithAPIKey(cfg.Qdrant.APIKey))
-		if err := retry(ctx, log, "qdrant", p.waitTimeout, func(ctx context.Context) error { return c.Vectors.EnsureCollection(ctx, c.Dim) }); err != nil {
+		if err = retry(
+			ctx,
+			log,
+			"qdrant",
+			p.waitTimeout,
+			func(ctx context.Context) error { return c.Vectors.EnsureCollection(ctx, c.Dim) },
+		); err != nil {
 			return fail(err)
 		}
 		log.Infow("embedding backend ready", "model", c.Model, "dim", c.Dim, "collection", cfg.Qdrant.Collection)
 	}
 
 	if p.publisher {
-		err := retry(ctx, log, "rabbitmq", p.waitTimeout, func(context.Context) (err error) {
+		err := retry(ctx, log, "rabbitmq", p.waitTimeout, func(context.Context) error {
+			var err error
 			c.Publisher, err = rabbitmq.NewPublisher(cfg.RabbitMQ.URL, rabbitmq.Deps{Log: log})
 			return err
 		})
@@ -145,13 +168,19 @@ func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts .
 
 // Close releases all backends (in reverse order of opening).
 func (c *Container) Close() {
-	for i := len(c.closers) - 1; i >= 0; i-- {
-		c.closers[i]()
+	for _, v := range slices.Backward(c.closers) {
+		v()
 	}
 	c.closers = nil
 }
 
-func retry(ctx context.Context, log *zap.SugaredLogger, what string, timeout time.Duration, fn func(context.Context) error) error {
+func retry(
+	ctx context.Context,
+	log *zap.SugaredLogger,
+	what string,
+	timeout time.Duration,
+	fn func(context.Context) error,
+) error {
 	deadline := time.Now().Add(timeout)
 	delay := time.Second
 	for {
@@ -168,7 +197,7 @@ func retry(ctx context.Context, log *zap.SugaredLogger, what string, timeout tim
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		delay = min(delay*2, 8*time.Second)
+		delay = min(delay*retryBackoffFactor, maxRetryDelay)
 	}
 }
 
@@ -176,7 +205,12 @@ func retry(ctx context.Context, log *zap.SugaredLogger, what string, timeout tim
 
 func (c *Container) issuer() (*auth.Issuer, error) {
 	a := c.Config.Auth
-	return auth.NewIssuer([]byte(a.JWTSecret), auth.WithIssuer(a.Issuer), auth.WithAudience(a.Audience), auth.WithAccessTTL(a.AccessTTL))
+	return auth.NewIssuer(
+		[]byte(a.JWTSecret),
+		auth.WithIssuer(a.Issuer),
+		auth.WithAudience(a.Audience),
+		auth.WithAccessTTL(a.AccessTTL),
+	)
 }
 
 // Auth builds the authentication service (needs WithPostgres).
@@ -210,8 +244,11 @@ func (c *Container) Admin() *service.Admin {
 
 // Indexer builds the batch indexer for the worker (needs WithPostgres, WithBlobStore, WithEmbedder).
 func (c *Container) Indexer() *worker.Indexer {
-	return worker.New(worker.Deps{Repo: c.Store.Images(), Blobs: c.Blobs, Embedder: c.Embedder, Vectors: c.Vectors, Log: c.Log},
-		c.Model, worker.WithMaxAttempts(c.Config.Worker.MaxAttempts))
+	return worker.New(
+		worker.Deps{Repo: c.Store.Images(), Blobs: c.Blobs, Embedder: c.Embedder, Vectors: c.Vectors, Log: c.Log},
+		c.Model,
+		worker.WithMaxAttempts(c.Config.Worker.MaxAttempts),
+	)
 }
 
 // RESTServer builds the HTTP server with all use cases (needs every backend).
@@ -230,7 +267,12 @@ func (c *Container) RESTServer(frontend fs.FS) (*rest.Server, error) {
 		rest.WithSecureCookies(cfg.Auth.CookieSecure),
 		rest.WithLoginRateLimit(cfg.Auth.LoginRatePerMin),
 		rest.WithTrustedProxies(cfg.HTTP.TrustedProxies...),
-		rest.WithTimeouts(cfg.HTTP.ReadHeaderTimeout, cfg.HTTP.ReadTimeout, cfg.HTTP.WriteTimeout, cfg.HTTP.IdleTimeout),
+		rest.WithTimeouts(
+			cfg.HTTP.ReadHeaderTimeout,
+			cfg.HTTP.ReadTimeout,
+			cfg.HTTP.WriteTimeout,
+			cfg.HTTP.IdleTimeout,
+		),
 		rest.WithShutdownDelay(cfg.HTTP.ShutdownDelay),
 		rest.WithShutdownTimeout(cfg.HTTP.ShutdownTimeout),
 		rest.WithImageOrigins(c.imageOrigin()),

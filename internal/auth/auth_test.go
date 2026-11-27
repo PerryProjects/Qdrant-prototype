@@ -12,12 +12,13 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
 	"github.com/perryprojects/qdrant-prototype/internal/auth"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
 )
 
-var secret = []byte(strings.Repeat("s3cr3t-", 6)) // 42 bytes
+func secret() []byte { return []byte(strings.Repeat("s3cr3t-", 6)) } // 42 bytes
 
 // ---- Hasher -------------------------------------------------------------------------------
 
@@ -26,13 +27,14 @@ func fastHasher() *auth.Argon2id {
 }
 
 func TestArgon2idRoundTrip(t *testing.T) {
+	t.Parallel()
 	h := fastHasher()
 	enc, err := h.Hash("correct horse battery")
 	if err != nil || !strings.HasPrefix(enc, "$argon2id$v=19$m=64,t=1,p=1$") {
 		t.Fatalf("encoded = %q, %v", enc, err)
 	}
-	if ok, err := h.Verify("correct horse battery", enc); err != nil || !ok {
-		t.Fatalf("verify own hash: %v %v", ok, err)
+	if ok, verr := h.Verify("correct horse battery", enc); verr != nil || !ok {
+		t.Fatalf("verify own hash: %v %v", ok, verr)
 	}
 	if ok, _ := h.Verify("wrong", enc); ok {
 		t.Fatal("wrong password accepted")
@@ -42,12 +44,13 @@ func TestArgon2idRoundTrip(t *testing.T) {
 		t.Fatal("hashes must be salted")
 	}
 	// The parameters are read from the hash, so a stronger hasher still verifies old hashes.
-	if ok, err := auth.NewArgon2id().Verify("correct horse battery", enc); err != nil || !ok {
-		t.Fatalf("hash created with other parameters must verify: %v %v", ok, err)
+	if ok, verr := auth.NewArgon2id().Verify("correct horse battery", enc); verr != nil || !ok {
+		t.Fatalf("hash created with other parameters must verify: %v %v", ok, verr)
 	}
 }
 
 func TestArgon2idRejectsMalformedHashes(t *testing.T) {
+	t.Parallel()
 	h := fastHasher()
 	for _, bad := range []string{
 		"", "plaintext", "$bcrypt$x", "$argon2id$v=19$m=64,t=1,p=1$onlysalt",
@@ -82,8 +85,9 @@ func testUser() domain.User {
 }
 
 func TestIssuerRoundTrip(t *testing.T) {
+	t.Parallel()
 	clk := newClock()
-	iss, err := auth.NewIssuer(secret, auth.WithClock(clk.Now), auth.WithAccessTTL(time.Minute))
+	iss, err := auth.NewIssuer(secret(), auth.WithClock(clk.Now), auth.WithAccessTTL(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,21 +100,23 @@ func TestIssuerRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id, _ := claims.UserID(); id != u.ID || claims.Role != domain.RoleAdmin || claims.ID == "" || claims.Issuer != "imgsearch" {
+	if id, _ := claims.UserID(); id != u.ID || claims.Role != domain.RoleAdmin || claims.ID == "" ||
+		claims.Issuer != "imgsearch" {
 		t.Fatalf("claims = %+v", claims)
 	}
 }
 
 func TestIssuerRejectsBadTokens(t *testing.T) {
+	t.Parallel()
 	clk := newClock()
-	iss, _ := auth.NewIssuer(secret, auth.WithClock(clk.Now), auth.WithAccessTTL(time.Minute))
+	iss, _ := auth.NewIssuer(secret(), auth.WithClock(clk.Now), auth.WithAccessTTL(time.Minute))
 	good, _, _ := iss.Issue(testUser())
 
 	other, _ := auth.NewIssuer([]byte(strings.Repeat("x", 40)), auth.WithClock(clk.Now))
 	otherSig, _, _ := other.Issue(testUser())
-	wrongIss, _ := auth.NewIssuer(secret, auth.WithClock(clk.Now), auth.WithIssuer("evil"))
+	wrongIss, _ := auth.NewIssuer(secret(), auth.WithClock(clk.Now), auth.WithIssuer("evil"))
 	wrongIssTok, _, _ := wrongIss.Issue(testUser())
-	wrongAud, _ := auth.NewIssuer(secret, auth.WithClock(clk.Now), auth.WithAudience("other-app"))
+	wrongAud, _ := auth.NewIssuer(secret(), auth.WithClock(clk.Now), auth.WithAudience("other-app"))
 	wrongAudTok, _, _ := wrongAud.Issue(testUser())
 
 	mk := func(method jwt.SigningMethod, key any, c jwt.Claims) string {
@@ -138,20 +144,28 @@ func TestIssuerRejectsBadTokens(t *testing.T) {
 
 	// Tamper with the payload of a valid token (elevate role) without re-signing.
 	parts := strings.Split(good, ".")
-	forged, _ := json.Marshal(map[string]any{"iss": "imgsearch", "aud": "imgsearch-web", "sub": uuid.NewString(), "role": "admin", "exp": clk.Now().Add(time.Hour).Unix()})
+	forged, _ := json.Marshal(
+		map[string]any{
+			"iss":  "imgsearch",
+			"aud":  "imgsearch-web",
+			"sub":  uuid.NewString(),
+			"role": "admin",
+			"exp":  clk.Now().Add(time.Hour).Unix(),
+		},
+	)
 	tampered := parts[0] + "." + base64.RawURLEncoding.EncodeToString(forged) + "." + parts[2]
 
 	for name, tok := range map[string]string{
 		"empty":            "",
 		"garbage":          "not.a.jwt",
 		"alg none":         none,
-		"HS512 not HS256":  mk(jwt.SigningMethodHS512, secret, jwt.MapClaims(base())),
+		"HS512 not HS256":  mk(jwt.SigningMethodHS512, secret(), base()),
 		"foreign secret":   otherSig,
 		"wrong issuer":     wrongIssTok,
 		"wrong audience":   wrongAudTok,
-		"no expiry":        mk(jwt.SigningMethodHS256, secret, noExp),
-		"unknown role":     mk(jwt.SigningMethodHS256, secret, badRole),
-		"subject not uuid": mk(jwt.SigningMethodHS256, secret, badSub),
+		"no expiry":        mk(jwt.SigningMethodHS256, secret(), noExp),
+		"unknown role":     mk(jwt.SigningMethodHS256, secret(), badRole),
+		"subject not uuid": mk(jwt.SigningMethodHS256, secret(), badSub),
 		"tampered payload": tampered,
 	} {
 		if _, err := iss.Parse(tok); !errors.Is(err, domain.ErrUnauthorized) {
@@ -172,6 +186,7 @@ func TestIssuerRejectsBadTokens(t *testing.T) {
 }
 
 func TestIssuerRequiresStrongSecret(t *testing.T) {
+	t.Parallel()
 	if _, err := auth.NewIssuer([]byte("short")); err == nil {
 		t.Fatal("short secrets must be rejected")
 	}
@@ -275,9 +290,10 @@ func (m *memTokens) RevokeAllForUser(_ context.Context, uid uuid.UUID) error {
 	}
 	return nil
 }
-func (m *memTokens) live(uid uuid.UUID) (n int) {
+func (m *memTokens) live(uid uuid.UUID) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	n := 0
 	for _, t := range m.byID {
 		if t.UserID == uid && t.RevokedAt == nil {
 			n++
@@ -289,6 +305,7 @@ func (m *memTokens) live(uid uuid.UUID) (n int) {
 // countingHasher wraps the real hasher and counts Verify calls.
 type countingHasher struct {
 	auth.Hasher
+
 	mu       sync.Mutex
 	verifies int
 }
@@ -311,17 +328,23 @@ type fixture struct {
 
 const password = "a-long-enough-password"
 
-func newFixture(t *testing.T, opts ...auth.ServiceOption) *fixture {
+func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	clk := newClock()
-	f := &fixture{clk: clk, users: newMemUsers(), tokens: &memTokens{byID: map[uuid.UUID]*domain.RefreshToken{}, clk: clk}}
+	f := &fixture{
+		clk:    clk,
+		users:  newMemUsers(),
+		tokens: &memTokens{byID: map[uuid.UUID]*domain.RefreshToken{}, clk: clk},
+	}
 	f.hasher = &countingHasher{Hasher: fastHasher()}
-	iss, err := auth.NewIssuer(secret, auth.WithClock(clk.Now), auth.WithAccessTTL(15*time.Minute))
+	iss, err := auth.NewIssuer(secret(), auth.WithClock(clk.Now), auth.WithAccessTTL(15*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts = append([]auth.ServiceOption{auth.WithServiceClock(clk.Now), auth.WithRefreshTTL(24 * time.Hour)}, opts...)
-	f.svc, err = auth.NewService(auth.Deps{Users: f.users, Tokens: f.tokens, Hasher: f.hasher, Issuer: iss, Log: logging.Nop()}, opts...)
+	opts := []auth.ServiceOption{auth.WithServiceClock(clk.Now), auth.WithRefreshTTL(24 * time.Hour)}
+	f.svc, err = auth.NewService(
+		auth.Deps{Users: f.users, Tokens: f.tokens, Hasher: f.hasher, Issuer: iss, Log: logging.Nop()},
+		opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,10 +357,12 @@ func newFixture(t *testing.T, opts ...auth.ServiceOption) *fixture {
 }
 
 func TestLogin(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	s, err := f.svc.Login(ctx, "  alice@example.com ", password)
-	if err != nil || s.AccessToken == "" || s.RefreshToken == "" || s.ExpiresIn != 15*time.Minute || s.User.ID != f.user.ID {
+	if err != nil || s.AccessToken == "" || s.RefreshToken == "" || s.ExpiresIn != 15*time.Minute ||
+		s.User.ID != f.user.ID {
 		t.Fatalf("login: %+v, %v", s, err)
 	}
 	if f.tokens.live(f.user.ID) != 1 {
@@ -349,7 +374,7 @@ func TestLogin(t *testing.T) {
 		"empty password": {"alice@example.com", ""},
 		"huge password":  {"alice@example.com", strings.Repeat("x", 100_000)},
 	} {
-		if _, err := f.svc.Login(ctx, tc[0], tc[1]); !errors.Is(err, domain.ErrUnauthorized) {
+		if _, err = f.svc.Login(ctx, tc[0], tc[1]); !errors.Is(err, domain.ErrUnauthorized) {
 			t.Errorf("%s: want unauthorized, got %v", name, err)
 		} else if e, _ := errors.AsType[*domain.Error](err); e.Code != "invalid_credentials" {
 			t.Errorf("%s: all failures must look the same, got code %q", name, e.Code)
@@ -358,15 +383,20 @@ func TestLogin(t *testing.T) {
 }
 
 func TestLoginDoesNotRevealWhichEmailsExist(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	before := f.hasher.verifies
 	_, _ = f.svc.Login(context.Background(), "nobody@example.com", password)
 	if f.hasher.verifies != before+1 {
-		t.Fatalf("an unknown user must still cost one hash verification (got %d), otherwise timing reveals it", f.hasher.verifies-before)
+		t.Fatalf(
+			"an unknown user must still cost one hash verification (got %d), otherwise timing reveals it",
+			f.hasher.verifies-before,
+		)
 	}
 }
 
 func TestDisabledUserCannotLoginOrRefresh(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	s, _ := f.svc.Login(ctx, "alice@example.com", password)
@@ -386,6 +416,7 @@ func TestDisabledUserCannotLoginOrRefresh(t *testing.T) {
 }
 
 func TestRefreshRotates(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	s1, _ := f.svc.Login(ctx, "alice@example.com", password)
@@ -397,12 +428,13 @@ func TestRefreshRotates(t *testing.T) {
 	if f.tokens.live(f.user.ID) != 1 {
 		t.Fatal("after rotation exactly the successor must be live")
 	}
-	if _, err := f.svc.Refresh(ctx, s2.RefreshToken); err != nil {
+	if _, err = f.svc.Refresh(ctx, s2.RefreshToken); err != nil {
 		t.Fatalf("the new token must work: %v", err)
 	}
 }
 
 func TestReuseOfOldTokenAfterGraceRevokesEverything(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	s1, _ := f.svc.Login(ctx, "alice@example.com", password)
@@ -424,6 +456,7 @@ func TestReuseOfOldTokenAfterGraceRevokesEverything(t *testing.T) {
 }
 
 func TestReuseWithinGraceGivesAccessTokenOnly(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	s1, _ := f.svc.Login(ctx, "alice@example.com", password)
@@ -437,12 +470,13 @@ func TestReuseWithinGraceGivesAccessTokenOnly(t *testing.T) {
 	if f.tokens.live(f.user.ID) != 1 {
 		t.Fatal("the legitimate successor must stay live")
 	}
-	if _, err := f.svc.Refresh(ctx, s2.RefreshToken); err != nil {
+	if _, err = f.svc.Refresh(ctx, s2.RefreshToken); err != nil {
 		t.Fatalf("successor still works: %v", err)
 	}
 }
 
 func TestRefreshRejectsExpiredAndUnknownTokens(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	s, _ := f.svc.Login(ctx, "alice@example.com", password)
@@ -458,6 +492,7 @@ func TestRefreshRejectsExpiredAndUnknownTokens(t *testing.T) {
 }
 
 func TestLogoutIsIdempotent(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	s, _ := f.svc.Login(ctx, "alice@example.com", password)
@@ -475,6 +510,7 @@ func TestLogoutIsIdempotent(t *testing.T) {
 }
 
 func TestCreateUserValidationAndBootstrap(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := context.Background()
 	for name, tc := range map[string]struct {

@@ -1,16 +1,22 @@
 package rest
 
 import (
+	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/labstack/echo/v5"
+	"go.uber.org/zap"
+
 	"github.com/perryprojects/qdrant-prototype/internal/auth"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
-	"go.uber.org/zap"
 )
 
-const claimsKey = "claims"
+const (
+	claimsKey = "claims"
+	keyStatus = "status" // JSON/log field name
+)
 
 // accessLog logs one structured line per request. It runs the error handler itself so the logged
 // status is the one the client actually receives. The route pattern (not the raw path) is logged to
@@ -28,7 +34,7 @@ func accessLog(log *zap.SugaredLogger) echo.MiddlewareFunc {
 				status, size = r.Status, r.Size
 			}
 			fields := []any{
-				"method", c.Request().Method, "route", c.Path(), "status", status, "bytes", size,
+				"method", c.Request().Method, "route", c.Path(), keyStatus, status, "bytes", size,
 				"ms", float64(time.Since(start).Microseconds()) / 1000, "ip", c.RealIP(),
 				"request_id", c.Response().Header().Get(echo.HeaderXRequestID),
 			}
@@ -36,9 +42,9 @@ func accessLog(log *zap.SugaredLogger) echo.MiddlewareFunc {
 				fields = append(fields, "user_id", claims.Subject)
 			}
 			switch {
-			case status >= 500:
+			case status >= http.StatusInternalServerError:
 				log.Errorw("request", fields...)
-			case status >= 400:
+			case status >= http.StatusBadRequest:
 				log.Warnw("request", fields...)
 			default:
 				log.Infow("request", fields...)
@@ -75,10 +81,8 @@ func requireRole(roles ...domain.Role) echo.MiddlewareFunc {
 			if !ok {
 				return domain.NewError(domain.KindUnauthorized, "unauthorized", "authentication required")
 			}
-			for _, r := range roles {
-				if claims.Role == r {
-					return next(c)
-				}
+			if slices.Contains(roles, claims.Role) {
+				return next(c)
 			}
 			return domain.NewError(domain.KindForbidden, "forbidden", "you are not allowed to do this")
 		}
@@ -113,7 +117,11 @@ func rateLimit(l RateLimiter, perMinute int, scope string) echo.MiddlewareFunc {
 				return err
 			}
 			if hits > perMinute {
-				return domain.NewError(domain.KindRateLimited, "rate_limited", "too many attempts, please try again in a minute")
+				return domain.NewError(
+					domain.KindRateLimited,
+					"rate_limited",
+					"too many attempts, please try again in a minute",
+				)
 			}
 			return next(c)
 		}

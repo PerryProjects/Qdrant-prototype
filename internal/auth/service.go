@@ -12,18 +12,23 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"go.uber.org/zap"
+
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 )
 
-// Collaborators of the Service (consumer-defined interfaces; implemented by infra/postgres).
+// refreshTokenBytes is the entropy of a refresh token (256 bit).
+const refreshTokenBytes = 32
+
 type (
+	// UserStore persists users (consumer-defined; implemented by infra/postgres).
 	UserStore interface {
 		Create(ctx context.Context, u domain.User) (domain.User, error)
 		GetByEmail(ctx context.Context, email string) (domain.User, error)
 		GetByID(ctx context.Context, id uuid.UUID) (domain.User, error)
 		Count(ctx context.Context) (int64, error)
 	}
+	// TokenStore persists refresh tokens (consumer-defined; implemented by infra/postgres).
 	TokenStore interface {
 		Create(ctx context.Context, t domain.RefreshToken) error
 		GetByHash(ctx context.Context, hash string) (domain.RefreshToken, error)
@@ -45,6 +50,7 @@ type Deps struct {
 // Service implements sign-in, refresh-token rotation and user creation.
 type Service struct {
 	Deps
+
 	refreshTTL time.Duration
 	now        func() time.Time
 	dummyHash  string // verified for unknown users so response time does not reveal which e-mails exist
@@ -70,8 +76,16 @@ const (
 )
 
 var (
-	errInvalidCredentials = domain.NewError(domain.KindUnauthorized, "invalid_credentials", "e-mail or password is wrong")
-	errInvalidRefresh     = domain.NewError(domain.KindUnauthorized, "invalid_refresh_token", "the session has expired, please sign in again")
+	errInvalidCredentials = domain.NewError(
+		domain.KindUnauthorized,
+		"invalid_credentials",
+		"e-mail or password is wrong",
+	)
+	errInvalidRefresh = domain.NewError(
+		domain.KindUnauthorized,
+		"invalid_refresh_token",
+		"the session has expired, please sign in again",
+	)
 )
 
 // NewService creates the service.
@@ -155,7 +169,7 @@ func (s *Service) Refresh(ctx context.Context, token string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	if err := s.Tokens.Rotate(ctx, rec.ID, next); err != nil {
+	if err = s.Tokens.Rotate(ctx, rec.ID, next); err != nil {
 		if errors.Is(err, domain.ErrConflict) { // lost a race against a concurrent refresh with the same token
 			return s.accessOnly(u)
 		}
@@ -165,7 +179,13 @@ func (s *Service) Refresh(ctx context.Context, token string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	return Session{User: u, AccessToken: access, ExpiresIn: exp.Sub(s.now()).Round(time.Second), RefreshToken: raw, RefreshExpires: next.ExpiresAt}, nil
+	return Session{
+		User:           u,
+		AccessToken:    access,
+		ExpiresIn:      exp.Sub(s.now()).Round(time.Second),
+		RefreshToken:   raw,
+		RefreshExpires: next.ExpiresAt,
+	}, nil
 }
 
 // handleRevoked deals with a presented token that was already used. Within the grace window after a
@@ -205,7 +225,11 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 func (s *Service) Me(ctx context.Context, id uuid.UUID) (domain.User, error) {
 	u, err := s.Users.GetByID(ctx, id)
 	if errors.Is(err, domain.ErrNotFound) || (err == nil && u.Disabled()) {
-		return domain.User{}, domain.NewError(domain.KindUnauthorized, "unauthorized", "invalid or missing access token")
+		return domain.User{}, domain.NewError(
+			domain.KindUnauthorized,
+			"unauthorized",
+			"invalid or missing access token",
+		)
 	}
 	return u, err
 }
@@ -221,7 +245,11 @@ func (s *Service) CreateUser(ctx context.Context, email, password string, role d
 			fmt.Sprintf("the password must be %d to %d characters long", minPasswordLen, maxPasswordLen))
 	}
 	if !role.Valid() {
-		return domain.User{}, domain.NewError(domain.KindInvalid, "invalid_role", "the role must be \"user\" or \"admin\"")
+		return domain.User{}, domain.NewError(
+			domain.KindInvalid,
+			"invalid_role",
+			"the role must be \"user\" or \"admin\"",
+		)
 	}
 	hash, err := s.Hasher.Hash(password)
 	if err != nil {
@@ -236,7 +264,7 @@ func (s *Service) Bootstrap(ctx context.Context, email, password string) (bool, 
 	if err != nil || n > 0 {
 		return false, err
 	}
-	if _, err := s.CreateUser(ctx, email, password, domain.RoleAdmin); err != nil {
+	if _, err = s.CreateUser(ctx, email, password, domain.RoleAdmin); err != nil {
 		if errors.Is(err, domain.ErrConflict) { // another replica was faster
 			return false, nil
 		}
@@ -252,11 +280,11 @@ func (s *Service) newSession(ctx context.Context, u domain.User, withRefresh boo
 	}
 	sess := Session{User: u, AccessToken: access, ExpiresIn: exp.Sub(s.now()).Round(time.Second)}
 	if withRefresh {
-		rec, raw, err := s.newRefreshToken(u.ID, s.now())
-		if err != nil {
-			return Session{}, err
+		rec, raw, tokErr := s.newRefreshToken(u.ID, s.now())
+		if tokErr != nil {
+			return Session{}, tokErr
 		}
-		if err := s.Tokens.Create(ctx, rec); err != nil {
+		if err = s.Tokens.Create(ctx, rec); err != nil {
 			return Session{}, err
 		}
 		sess.RefreshToken, sess.RefreshExpires = raw, rec.ExpiresAt
@@ -273,12 +301,17 @@ func (s *Service) accessOnly(u domain.User) (Session, error) {
 }
 
 func (s *Service) newRefreshToken(userID uuid.UUID, now time.Time) (domain.RefreshToken, string, error) {
-	buf := make([]byte, 32)
+	buf := make([]byte, refreshTokenBytes)
 	if _, err := rand.Read(buf); err != nil {
 		return domain.RefreshToken{}, "", fmt.Errorf("auth: refresh token: %w", err)
 	}
 	raw := base64.RawURLEncoding.EncodeToString(buf)
-	return domain.RefreshToken{ID: uuid.New(), UserID: userID, Hash: hashToken(raw), ExpiresAt: now.Add(s.refreshTTL)}, raw, nil
+	return domain.RefreshToken{
+		ID:        uuid.New(),
+		UserID:    userID,
+		Hash:      hashToken(raw),
+		ExpiresAt: now.Add(s.refreshTTL),
+	}, raw, nil
 }
 
 func hashToken(raw string) string {

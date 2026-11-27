@@ -9,11 +9,19 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres/query"
 	"go.uber.org/zap"
 	gormpg "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
+
+	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres/query"
+)
+
+const (
+	defaultMaxOpen     = 25
+	defaultMaxIdle     = 5
+	defaultMaxLifetime = 30 * time.Minute
+	defaultSlowQuery   = 200 * time.Millisecond
 )
 
 // Deps are the collaborators of a Store.
@@ -51,7 +59,9 @@ type Store struct {
 
 // Open connects, configures the pool and verifies the connection.
 func Open(ctx context.Context, dsn string, deps Deps, opts ...Option) (*Store, error) {
-	o := options{maxOpen: 25, maxIdle: 5, maxLifetime: 30 * time.Minute, slow: 200 * time.Millisecond}
+	o := options{
+		maxOpen: defaultMaxOpen, maxIdle: defaultMaxIdle, maxLifetime: defaultMaxLifetime, slow: defaultSlowQuery,
+	}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -74,7 +84,7 @@ func Open(ctx context.Context, dsn string, deps Deps, opts ...Option) (*Store, e
 	sqlDB.SetMaxOpenConns(o.maxOpen)
 	sqlDB.SetMaxIdleConns(o.maxIdle)
 	sqlDB.SetConnMaxLifetime(o.maxLifetime)
-	if err := sqlDB.PingContext(ctx); err != nil {
+	if err = sqlDB.PingContext(ctx); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("postgres: ping: %w", err)
 	}
@@ -104,8 +114,9 @@ func (s *Store) Users() *UserRepo                 { return &UserRepo{q: s.q} }
 func (s *Store) RefreshTokens() *RefreshTokenRepo { return &RefreshTokenRepo{q: s.q} }
 func (s *Store) RateLimits() *RateLimitRepo       { return &RateLimitRepo{db: s.db} }
 
-// zapLogger adapts gorm's logger to zap. Only errors and slow queries are logged; ErrRecordNotFound is
-// normal control flow and stays silent.
+// zapLogger adapts gorm's logger to zap. Only errors and slow queries are logged; ErrRecordNotFound and
+// ErrDuplicatedKey (a unique violation the repositories turn into a conflict) are normal control flow and
+// stay silent.
 type zapLogger struct {
 	log  *zap.SugaredLogger
 	slow time.Duration
@@ -115,10 +126,17 @@ func (l *zapLogger) LogMode(gormlogger.LogLevel) gormlogger.Interface { return l
 func (l *zapLogger) Info(_ context.Context, msg string, args ...any)  { l.log.Infof(msg, args...) }
 func (l *zapLogger) Warn(_ context.Context, msg string, args ...any)  { l.log.Warnf(msg, args...) }
 func (l *zapLogger) Error(_ context.Context, msg string, args ...any) { l.log.Errorf(msg, args...) }
+
+// ParamsFilter (gorm's ParamsFilter interface) drops the bound values, so the logged SQL shows $1, $2 ...
+// instead of e-mail addresses, password hashes or token hashes.
+func (l *zapLogger) ParamsFilter(_ context.Context, sql string, _ ...any) (string, []any) {
+	return sql, nil
+}
+
 func (l *zapLogger) Trace(_ context.Context, begin time.Time, fc func() (string, int64), err error) {
 	elapsed := time.Since(begin)
 	switch {
-	case err != nil && !errors.Is(err, gorm.ErrRecordNotFound):
+	case err != nil && !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, gorm.ErrDuplicatedKey):
 		sql, rows := fc()
 		l.log.Errorw("query failed", "err", err, "elapsed", elapsed, "rows", rows, "sql", sql)
 	case l.slow > 0 && elapsed > l.slow:

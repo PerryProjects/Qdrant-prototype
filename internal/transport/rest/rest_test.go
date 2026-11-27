@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/perryprojects/qdrant-prototype/internal/auth"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
@@ -28,7 +29,7 @@ import (
 	"github.com/perryprojects/qdrant-prototype/internal/transport/rest"
 )
 
-var secret = []byte(strings.Repeat("rest-test-secret-", 4))
+func secret() []byte { return []byte(strings.Repeat("rest-test-secret-", 4)) }
 
 const imgID = "11111111-1111-1111-1111-111111111111"
 
@@ -41,11 +42,21 @@ type fakeAuth struct {
 }
 
 func (f *fakeAuth) session(refresh string) auth.Session {
-	return auth.Session{User: f.user, AccessToken: "access-token", ExpiresIn: 15 * time.Minute, RefreshToken: refresh, RefreshExpires: time.Now().Add(time.Hour)}
+	return auth.Session{
+		User:           f.user,
+		AccessToken:    "access-token",
+		ExpiresIn:      15 * time.Minute,
+		RefreshToken:   refresh,
+		RefreshExpires: time.Now().Add(time.Hour),
+	}
 }
 func (f *fakeAuth) Login(_ context.Context, email, pw string) (auth.Session, error) {
 	if email != "user@example.com" || pw != "correct-password" {
-		return auth.Session{}, domain.NewError(domain.KindUnauthorized, "invalid_credentials", "e-mail or password is wrong")
+		return auth.Session{}, domain.NewError(
+			domain.KindUnauthorized,
+			"invalid_credentials",
+			"e-mail or password is wrong",
+		)
 	}
 	return f.session("rt-1"), nil
 }
@@ -82,8 +93,13 @@ func (f *fakeImages) Get(_ context.Context, id uuid.UUID) (service.ImageView, er
 	if id.String() != imgID {
 		return service.ImageView{}, domain.NewError(domain.KindNotFound, "not_found", "image not found")
 	}
-	return service.ImageView{Image: domain.Image{ID: id, Filename: "a.png", ContentType: "image/png", SizeBytes: 5,
-		Status: domain.StatusIndexed, CreatedAt: time.Unix(1_700_000_000, 0).UTC()}, URL: "https://s3.example/a?sig"}, nil
+	return service.ImageView{
+		ID:          id,
+		Filename:    "a.png",
+		ContentType: "image/png",
+		SizeBytes:   5,
+		Status:      domain.StatusIndexed,
+		CreatedAt:   time.Unix(1_700_000_000, 0).UTC(), URL: "https://s3.example/a?sig"}, nil
 }
 func (f *fakeImages) List(_ context.Context, _ int, after string) ([]service.ImageView, string, error) {
 	v, _ := f.Get(context.Background(), uuid.MustParse(imgID))
@@ -97,7 +113,11 @@ type fakeSearch struct{ hits []service.Hit }
 
 func (f *fakeSearch) Search(_ context.Context, q string, _ int) (service.SearchResult, error) {
 	if strings.TrimSpace(q) == "" {
-		return service.SearchResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "the query must not be empty")
+		return service.SearchResult{}, domain.NewError(
+			domain.KindInvalid,
+			"invalid_input",
+			"the query must not be empty",
+		)
 	}
 	return service.SearchResult{Query: q, Model: "m1", Hits: f.hits}, nil
 }
@@ -152,26 +172,42 @@ type harness struct {
 	limit  *fakeLimiter
 }
 
-var frontend = fstest.MapFS{
-	"index.html":        {Data: []byte("<!doctype html><title>app</title>")},
-	"assets/app-abc.js": {Data: []byte("console.log(1)")},
-	"favicon.svg":       {Data: []byte("<svg/>")},
+func frontend() fstest.MapFS {
+	return fstest.MapFS{
+		"index.html":        {Data: []byte("<!doctype html><title>app</title>")},
+		"assets/app-abc.js": {Data: []byte("console.log(1)")},
+		"favicon.svg":       {Data: []byte("<svg/>")},
+	}
 }
 
 func (h *harness) deps() rest.Deps {
-	return rest.Deps{Log: logging.Nop(), Auth: h.auth, Tokens: h.iss, Images: h.images, Search: h.search, Admin: h.admin, Limiter: h.limit, Frontend: frontend}
+	return rest.Deps{
+		Log:      logging.Nop(),
+		Auth:     h.auth,
+		Tokens:   h.iss,
+		Images:   h.images,
+		Search:   h.search,
+		Admin:    h.admin,
+		Limiter:  h.limit,
+		Frontend: frontend(),
+	}
 }
 
 func newHarness(t *testing.T, opts ...rest.Option) *harness {
 	t.Helper()
-	iss, err := auth.NewIssuer(secret)
+	iss, err := auth.NewIssuer(secret())
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := &harness{t: t, iss: iss,
 		auth:   &fakeAuth{user: domain.User{ID: uuid.New(), Email: "user@example.com", Role: domain.RoleUser}},
 		images: &fakeImages{}, search: &fakeSearch{}, admin: &fakeAdmin{}, limit: &fakeLimiter{}}
-	base := []rest.Option{rest.WithSecureCookies(true), rest.WithImageOrigins("http://localhost:9000"), rest.WithMaxUpload(1 << 20), rest.WithLoginRateLimit(0)}
+	base := []rest.Option{
+		rest.WithSecureCookies(true),
+		rest.WithImageOrigins("http://localhost:9000"),
+		rest.WithMaxUpload(1 << 20),
+		rest.WithLoginRateLimit(0),
+	}
 	h.srv, err = rest.New(h.deps(), append(base, opts...)...)
 	if err != nil {
 		t.Fatal(err)
@@ -227,11 +263,12 @@ func wantError(t *testing.T, rec *httptest.ResponseRecorder, status int, code st
 	}
 }
 
-var jsonHdr = map[string]string{"Content-Type": "application/json"}
+func jsonHdr() map[string]string { return map[string]string{"Content-Type": "application/json"} }
 
 // tests -----------------------------------------------------------------------------------
 
 func TestProtectedRoutesNeedAValidToken(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	for _, route := range [][2]string{{"GET", "/api/v1/images"}, {"GET", "/api/v1/images/" + imgID},
 		{"GET", "/api/v1/search?q=x"}, {"POST", "/api/v1/images"}, {"GET", "/api/v1/auth/me"},
@@ -256,25 +293,36 @@ func TestProtectedRoutesNeedAValidToken(t *testing.T) {
 	if rec := h.do("GET", "/api/v1/images", nil, bearer(h.token(domain.RoleUser))); rec.Code != 200 {
 		t.Fatalf("valid token: %d %s", rec.Code, rec.Body)
 	}
-	if rec := h.do("GET", "/api/v1/images", nil, map[string]string{"Authorization": "bearer " + h.token(domain.RoleUser)}); rec.Code != 200 {
+	if rec := h.do(
+		"GET",
+		"/api/v1/images",
+		nil,
+		map[string]string{"Authorization": "bearer " + h.token(domain.RoleUser)},
+	); rec.Code != 200 {
 		t.Fatalf("scheme matching is case-insensitive: %d", rec.Code)
 	}
 }
 
 func TestExpiredTokenIsRejected(t *testing.T) {
+	t.Parallel()
 	past := func() time.Time { return time.Now().Add(-time.Hour) }
-	iss, _ := auth.NewIssuer(secret, auth.WithClock(past))
+	iss, _ := auth.NewIssuer(secret(), auth.WithClock(past))
 	tok, _, _ := iss.Issue(domain.User{ID: uuid.New(), Role: domain.RoleUser})
 	wantError(t, newHarness(t).do("GET", "/api/v1/images", nil, bearer(tok)), 401, "token_expired")
 }
 
 func TestRolesGateAdminRoutes(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	wantError(t, h.do("GET", "/api/v1/admin/stats", nil, bearer(h.token(domain.RoleUser))), 403, "forbidden")
 	wantError(t, h.do("POST", "/api/v1/admin/reindex", nil, bearer(h.token(domain.RoleUser))), 403, "forbidden")
 
 	rec := h.do("GET", "/api/v1/admin/stats", nil, bearer(h.token(domain.RoleAdmin)))
-	if got := decode[map[string]int](t, rec); rec.Code != 200 || got["pending"] != 1 || got["indexed"] != 5 || got["failed"] != 2 {
+	if got := decode[map[string]int](
+		t,
+		rec,
+	); rec.Code != 200 || got["pending"] != 1 || got["indexed"] != 5 ||
+		got["failed"] != 2 {
 		t.Fatalf("%d %v", rec.Code, got)
 	}
 	rec = h.do("POST", "/api/v1/admin/reindex?scope=all", nil, bearer(h.token(domain.RoleAdmin)))
@@ -285,12 +333,23 @@ func TestRolesGateAdminRoutes(t *testing.T) {
 	if h.admin.scope != service.ScopeUnindexed {
 		t.Fatalf("default scope = %s", h.admin.scope)
 	}
-	wantError(t, h.do("POST", "/api/v1/admin/reindex?scope=nope", nil, bearer(h.token(domain.RoleAdmin))), 400, "invalid_scope")
+	wantError(
+		t,
+		h.do("POST", "/api/v1/admin/reindex?scope=nope", nil, bearer(h.token(domain.RoleAdmin))),
+		400,
+		"invalid_scope",
+	)
 }
 
 func TestLoginSetsAnHttpOnlyStrictCookie(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
-	rec := h.do("POST", "/api/v1/auth/login", jsonBody(map[string]string{"email": "user@example.com", "password": "correct-password"}), jsonHdr)
+	rec := h.do(
+		"POST",
+		"/api/v1/auth/login",
+		jsonBody(map[string]string{"email": "user@example.com", "password": "correct-password"}),
+		jsonHdr(),
+	)
 	if rec.Code != 200 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
@@ -300,7 +359,9 @@ func TestLoginSetsAnHttpOnlyStrictCookie(t *testing.T) {
 		ExpiresIn   int    `json:"expires_in"`
 		User        struct{ ID, Email, Role string }
 	}](t, rec)
-	if body.AccessToken != "access-token" || body.TokenType != "Bearer" || body.ExpiresIn != 900 || body.User.Email != "user@example.com" || body.User.Role != "user" {
+	if body.AccessToken != "access-token" || body.TokenType != "Bearer" || body.ExpiresIn != 900 ||
+		body.User.Email != "user@example.com" ||
+		body.User.Role != "user" {
 		t.Fatalf("body = %+v", body)
 	}
 	if strings.Contains(rec.Body.String(), "rt-1") {
@@ -311,7 +372,10 @@ func TestLoginSetsAnHttpOnlyStrictCookie(t *testing.T) {
 		t.Fatalf("cookies: %v", cookies)
 	}
 	c := cookies[0]
-	if c.Name != "refresh_token" || c.Value != "rt-1" || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/api/v1/auth" || c.Expires.IsZero() {
+	if c.Name != "refresh_token" || c.Value != "rt-1" || !c.HttpOnly || !c.Secure ||
+		c.SameSite != http.SameSiteStrictMode ||
+		c.Path != "/api/v1/auth" ||
+		c.Expires.IsZero() {
 		t.Fatalf("cookie attributes wrong: %+v", c)
 	}
 	if rec.Header().Get("Cache-Control") != "no-store" {
@@ -320,23 +384,54 @@ func TestLoginSetsAnHttpOnlyStrictCookie(t *testing.T) {
 }
 
 func TestLoginValidationAndFailures(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
-	wantError(t, h.do("POST", "/api/v1/auth/login", jsonBody(map[string]string{"email": "user@example.com", "password": "nope"}), jsonHdr), 401, "invalid_credentials")
-	wantError(t, h.do("POST", "/api/v1/auth/login", jsonBody(map[string]string{"email": "", "password": ""}), jsonHdr), 400, "invalid_input")
+	wantError(
+		t,
+		h.do(
+			"POST",
+			"/api/v1/auth/login",
+			jsonBody(map[string]string{"email": "user@example.com", "password": "nope"}),
+			jsonHdr(),
+		),
+		401,
+		"invalid_credentials",
+	)
+	wantError(
+		t,
+		h.do("POST", "/api/v1/auth/login", jsonBody(map[string]string{"email": "", "password": ""}), jsonHdr()),
+		400,
+		"invalid_input",
+	)
 	// the strict decoder rejects unknown members (typos and mass-assignment attempts)
-	wantError(t, h.do("POST", "/api/v1/auth/login", strings.NewReader(`{"email":"a@b.c","password":"x","role":"admin"}`), jsonHdr), 400, "invalid_input")
-	wantError(t, h.do("POST", "/api/v1/auth/login", strings.NewReader(`{broken`), jsonHdr), 400, "invalid_input")
+	wantError(
+		t,
+		h.do(
+			"POST",
+			"/api/v1/auth/login",
+			strings.NewReader(`{"email":"a@b.c","password":"x","role":"admin"}`),
+			jsonHdr(),
+		),
+		400,
+		"invalid_input",
+	)
+	wantError(t, h.do("POST", "/api/v1/auth/login", strings.NewReader(`{broken`), jsonHdr()), 400, "invalid_input")
 	if rec := h.do("POST", "/api/v1/auth/login", strings.NewReader(`{}`), nil); rec.Code != 415 {
 		t.Fatalf("missing content type: %d", rec.Code)
 	}
 	big := strings.NewReader(`{"email":"` + strings.Repeat("a", 64<<10) + `"}`)
-	wantError(t, h.do("POST", "/api/v1/auth/login", big, jsonHdr), 413, "too_large")
+	wantError(t, h.do("POST", "/api/v1/auth/login", big, jsonHdr()), 413, "too_large")
 }
 
 func TestLoginIsRateLimitedPerIP(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, rest.WithLoginRateLimit(3))
 	attempt := func(ip string) int {
-		req := httptest.NewRequest("POST", "/api/v1/auth/login", jsonBody(map[string]string{"email": "user@example.com", "password": "wrong-password"}))
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/api/v1/auth/login",
+			jsonBody(map[string]string{"email": "user@example.com", "password": "wrong-password"}),
+		)
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = ip + ":1234"
 		rec := httptest.NewRecorder()
@@ -361,7 +456,7 @@ func TestLoginIsRateLimitedPerIP(t *testing.T) {
 		t.Fatalf("another client must not be affected, got %d", c)
 	}
 	// refresh counts against the same budget as login
-	req := httptest.NewRequest("POST", "/api/v1/auth/refresh", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
 	req.RemoteAddr = "203.0.113.5:99"
 	rec := httptest.NewRecorder()
 	h.srv.Handler().ServeHTTP(rec, req)
@@ -369,10 +464,16 @@ func TestLoginIsRateLimitedPerIP(t *testing.T) {
 
 	// a broken limiter fails the request instead of silently disabling the protection
 	h.limit.err = errors.New("db down")
-	wantError(t, h.do("POST", "/api/v1/auth/login", jsonBody(map[string]string{"email": "a@b.c", "password": "x"}), jsonHdr), 500, "internal")
+	wantError(
+		t,
+		h.do("POST", "/api/v1/auth/login", jsonBody(map[string]string{"email": "a@b.c", "password": "x"}), jsonHdr()),
+		500,
+		"internal",
+	)
 }
 
 func TestRateLimitNeedsALimiter(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	d := h.deps()
 	d.Limiter = nil
@@ -385,6 +486,7 @@ func TestRateLimitNeedsALimiter(t *testing.T) {
 }
 
 func TestRefreshRotatesAndClearsDeadCookies(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	cookie := func(v string) map[string]string { return map[string]string{"Cookie": "refresh_token=" + v} }
 
@@ -408,6 +510,7 @@ func TestRefreshRotatesAndClearsDeadCookies(t *testing.T) {
 }
 
 func TestLogoutRevokesAndExpiresCookie(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	rec := h.do("POST", "/api/v1/auth/logout", nil, map[string]string{"Cookie": "refresh_token=rt-1"})
 	if rec.Code != 204 || len(h.auth.loggedOut) != 1 || h.auth.loggedOut[0] != "rt-1" {
@@ -416,15 +519,20 @@ func TestLogoutRevokesAndExpiresCookie(t *testing.T) {
 	if cs := rec.Result().Cookies(); len(cs) != 1 || cs[0].MaxAge >= 0 || cs[0].Value != "" {
 		t.Fatalf("cookie must be expired: %v", cs)
 	}
-	if rec := h.do("POST", "/api/v1/auth/logout", nil, nil); rec.Code != 204 {
-		t.Fatalf("logout without a cookie is still fine: %d", rec.Code)
+	if got := h.do("POST", "/api/v1/auth/logout", nil, nil); got.Code != 204 {
+		t.Fatalf("logout without a cookie is still fine: %d", got.Code)
 	}
 }
 
 func TestMe(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	rec := h.do("GET", "/api/v1/auth/me", nil, bearer(h.token(domain.RoleUser)))
-	if got := decode[map[string]string](t, rec); rec.Code != 200 || got["email"] != "user@example.com" || got["role"] != "user" {
+	if got := decode[map[string]string](
+		t,
+		rec,
+	); rec.Code != 200 || got["email"] != "user@example.com" ||
+		got["role"] != "user" {
 		t.Fatalf("%d %v", rec.Code, got)
 	}
 }
@@ -447,19 +555,30 @@ func multipartBody(field, filename string, data []byte) (io.Reader, string) {
 }
 
 func TestUpload(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	post := func(field, name string, data []byte) *httptest.ResponseRecorder {
 		body, ct := multipartBody(field, name, data)
-		return h.do("POST", "/api/v1/images", body, map[string]string{"Content-Type": ct, "Authorization": "Bearer " + h.token(domain.RoleUser)})
+		return h.do(
+			"POST",
+			"/api/v1/images",
+			body,
+			map[string]string{"Content-Type": ct, "Authorization": "Bearer " + h.token(domain.RoleUser)},
+		)
 	}
 	rec := post("file", "..\\evil/../cat.png", pngBytes())
 	if rec.Code != 202 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	if got := decode[map[string]any](t, rec); got["status"] != "pending" || got["queued"] != true || got["id"] != imgID {
+	if got := decode[map[string]any](
+		t,
+		rec,
+	); got["status"] != "pending" || got["queued"] != true ||
+		got["id"] != imgID {
 		t.Fatalf("body %v", got)
 	}
-	if len(h.images.uploaded) != 1 || h.images.uploaded[0].Filename != "cat.png" || h.images.uploaded[0].OwnerID != h.auth.user.ID {
+	if len(h.images.uploaded) != 1 || h.images.uploaded[0].Filename != "cat.png" ||
+		h.images.uploaded[0].OwnerID != h.auth.user.ID {
 		t.Fatalf("service input: %+v", h.images.uploaded)
 	}
 	wantError(t, post("wrongfield", "a.png", pngBytes()), 400, "invalid_input")
@@ -469,6 +588,7 @@ func TestUpload(t *testing.T) {
 }
 
 func TestImagesListAndGet(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	tok := bearer(h.token(domain.RoleUser))
 	rec := h.do("GET", "/api/v1/images?limit=10", nil, tok)
@@ -492,18 +612,25 @@ func TestImagesListAndGet(t *testing.T) {
 	for _, q := range []string{"limit=0", "limit=101", "limit=abc"} {
 		wantError(t, h.do("GET", "/api/v1/images?"+q, nil, tok), 400, "invalid_input")
 	}
-	if rec := h.do("GET", "/api/v1/images/"+imgID, nil, tok); rec.Code != 200 {
-		t.Fatalf("get: %d", rec.Code)
+	if got := h.do("GET", "/api/v1/images/"+imgID, nil, tok); got.Code != 200 {
+		t.Fatalf("get: %d", got.Code)
 	}
 	wantError(t, h.do("GET", "/api/v1/images/"+uuid.NewString(), nil, tok), 404, "not_found")
 	wantError(t, h.do("GET", "/api/v1/images/not-a-uuid", nil, tok), 400, "invalid_input")
 }
 
 func TestSearch(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	tok := bearer(h.token(domain.RoleUser))
 	id := uuid.New()
-	h.search.hits = []service.Hit{{ImageView: service.ImageView{Image: domain.Image{ID: id, Filename: "a.png", ContentType: "image/png"}, URL: "https://s3/a"}, Score: 0.31}}
+	h.search.hits = []service.Hit{
+		{
+			ID: id, Filename: "a.png", ContentType: "image/png",
+			URL:   "https://s3/a",
+			Score: 0.31,
+		},
+	}
 	rec := h.do("GET", "/api/v1/search?q=hund+am+strand", nil, tok)
 	got := decode[struct {
 		Query, Model string
@@ -512,18 +639,21 @@ func TestSearch(t *testing.T) {
 			Score             float64
 		}
 	}](t, rec)
-	if rec.Code != 200 || got.Query != "hund am strand" || got.Model != "m1" || len(got.Results) != 1 || got.Results[0].ID != id.String() || got.Results[0].Score < 0.309 {
+	if rec.Code != 200 || got.Query != "hund am strand" || got.Model != "m1" || len(got.Results) != 1 ||
+		got.Results[0].ID != id.String() ||
+		got.Results[0].Score < 0.309 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 	h.search.hits = nil
-	if rec := h.do("GET", "/api/v1/search?q=nothing", nil, tok); !strings.Contains(rec.Body.String(), `"results":[]`) {
-		t.Fatalf("no hits must serialize as an empty array: %s", rec.Body)
+	if got := h.do("GET", "/api/v1/search?q=nothing", nil, tok); !strings.Contains(got.Body.String(), `"results":[]`) {
+		t.Fatalf("no hits must serialize as an empty array: %s", got.Body)
 	}
 	wantError(t, h.do("GET", "/api/v1/search", nil, tok), 400, "invalid_input")
 	wantError(t, h.do("GET", "/api/v1/search?q=x&limit=51", nil, tok), 400, "invalid_input")
 }
 
 func TestErrorShapesForUnknownRoutesAndInternalErrors(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	// Unknown paths below /api/v1 pass through the auth middleware first (Echo applies group middleware to
 	// the whole prefix): anonymous callers learn nothing about which routes exist.
@@ -535,7 +665,12 @@ func TestErrorShapesForUnknownRoutesAndInternalErrors(t *testing.T) {
 	// an unexpected error never leaks its message
 	h.images.err = errors.New("pq: password authentication failed for user secretdb")
 	body, ct := multipartBody("file", "a.png", pngBytes())
-	rec := h.do("POST", "/api/v1/images", body, map[string]string{"Content-Type": ct, "Authorization": "Bearer " + h.token(domain.RoleUser)})
+	rec := h.do(
+		"POST",
+		"/api/v1/images",
+		body,
+		map[string]string{"Content-Type": ct, "Authorization": "Bearer " + h.token(domain.RoleUser)},
+	)
 	wantError(t, rec, 500, "internal")
 	if strings.Contains(rec.Body.String(), "secretdb") {
 		t.Fatalf("internal details leaked: %s", rec.Body)
@@ -543,6 +678,7 @@ func TestErrorShapesForUnknownRoutesAndInternalErrors(t *testing.T) {
 }
 
 func TestSecurityHeaders(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	hd := h.do("GET", "/healthz", nil, nil).Header()
 	csp := hd.Get("Content-Security-Policy")
@@ -562,14 +698,14 @@ func TestSecurityHeaders(t *testing.T) {
 	if hd.Get("Strict-Transport-Security") != "" {
 		t.Error("HSTS is only sent on TLS requests (Echo's Secure middleware)")
 	}
-	tlsReq := httptest.NewRequest("GET", "https://example.com/healthz", nil)
+	tlsReq := httptest.NewRequest(http.MethodGet, "https://example.com/healthz", nil)
 	tlsReq.TLS = &tls.ConnectionState{}
 	tlsRec := httptest.NewRecorder()
 	h.srv.Handler().ServeHTTP(tlsRec, tlsReq)
 	if tlsRec.Header().Get("Strict-Transport-Security") == "" {
 		t.Error("HSTS expected on TLS requests when secure cookies are on")
 	}
-	if hd.Get("X-Request-Id") == "" {
+	if hd.Get("X-Request-ID") == "" {
 		t.Error("every response carries a request id")
 	}
 	h2 := newHarness(t, rest.WithSecureCookies(false))
@@ -581,18 +717,32 @@ func TestSecurityHeaders(t *testing.T) {
 }
 
 func TestSPAServing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	idx := h.do("GET", "/", nil, nil)
-	if idx.Code != 200 || !strings.Contains(idx.Body.String(), "<title>app</title>") || idx.Header().Get("Cache-Control") != "no-cache" {
+	if idx.Code != 200 || !strings.Contains(idx.Body.String(), "<title>app</title>") ||
+		idx.Header().Get("Cache-Control") != "no-cache" {
 		t.Fatalf("index: %d %q cc=%q", idx.Code, idx.Body, idx.Header().Get("Cache-Control"))
 	}
 	// client-side routes fall back to index.html
-	if rec := h.do("GET", "/library", nil, nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), "<title>app</title>") {
+	if rec := h.do(
+		"GET",
+		"/library",
+		nil,
+		nil,
+	); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), "<title>app</title>") {
 		t.Fatalf("spa fallback: %d", rec.Code)
 	}
 	asset := h.do("GET", "/assets/app-abc.js", nil, nil)
-	if asset.Code != 200 || !strings.Contains(asset.Header().Get("Cache-Control"), "immutable") || !strings.Contains(asset.Header().Get("Content-Type"), "javascript") {
-		t.Fatalf("asset: %d cc=%q ct=%q", asset.Code, asset.Header().Get("Cache-Control"), asset.Header().Get("Content-Type"))
+	if asset.Code != 200 || !strings.Contains(asset.Header().Get("Cache-Control"), "immutable") ||
+		!strings.Contains(asset.Header().Get("Content-Type"), "javascript") {
+		t.Fatalf(
+			"asset: %d cc=%q ct=%q",
+			asset.Code,
+			asset.Header().Get("Cache-Control"),
+			asset.Header().Get("Content-Type"),
+		)
 	}
 	// a missing hashed asset is a 404, not index.html (which would break the browser's module loading)
 	if rec := h.do("GET", "/assets/missing-1.js", nil, nil); rec.Code != 404 {
@@ -610,13 +760,14 @@ func TestSPAServing(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "frontend not built") {
 		t.Fatalf("no frontend: %d %s", rec.Code, rec.Body)
 	}
 }
 
 func TestReadyz(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	if rec := h.do("GET", "/readyz", nil, nil); rec.Code != 200 {
 		t.Fatalf("no readiness check configured: %d", rec.Code)
@@ -625,16 +776,17 @@ func TestReadyz(t *testing.T) {
 	d.Ready = func(context.Context) error { return errors.New("db down") }
 	srv, _ := rest.New(d)
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	wantError(t, rec, 503, "not_ready")
 }
 
 func TestPanicBecomesJSON500(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	d := h.deps()
 	d.Search = panicSearch{}
 	srv, _ := rest.New(d)
-	req := httptest.NewRequest("GET", "/api/v1/search?q=x", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=x", nil)
 	req.Header.Set("Authorization", "Bearer "+h.token(domain.RoleUser))
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -642,6 +794,7 @@ func TestPanicBecomesJSON500(t *testing.T) {
 }
 
 func TestServeStartsAndStopsGracefully(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -651,7 +804,7 @@ func TestServeStartsAndStopsGracefully(t *testing.T) {
 	select {
 	case a := <-addr:
 		resp, err := http.Get("http://" + a + "/healthz")
-		if err != nil || resp.StatusCode != 200 {
+		if err != nil || resp.StatusCode != http.StatusOK {
 			t.Fatalf("%v %v", resp, err)
 		}
 		resp.Body.Close()
@@ -670,6 +823,7 @@ func TestServeStartsAndStopsGracefully(t *testing.T) {
 }
 
 func TestReadinessFlipsBeforeTheServerStops(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, rest.WithShutdownDelay(600*time.Millisecond))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -678,8 +832,11 @@ func TestReadinessFlipsBeforeTheServerStops(t *testing.T) {
 	go func() { done <- h.srv.Serve(ctx, "127.0.0.1:0", func(a net.Addr) { addr <- a.String() }) }()
 	base := "http://" + <-addr
 
+	// No keep-alive: the server's graceful shutdown waits (up to 5 s) for connections that are still
+	// in the "new" state, e.g. one the pooled default client dialed speculatively.
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	status := func(path string) int {
-		resp, err := http.Get(base + path)
+		resp, err := client.Get(base + path)
 		if err != nil {
 			return -1
 		}
@@ -714,6 +871,7 @@ func TestReadinessFlipsBeforeTheServerStops(t *testing.T) {
 }
 
 func TestOpenAPIIsServedPublicly(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	rec := h.do("GET", "/api/v1/openapi.json", nil, nil) // no token needed
 	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {

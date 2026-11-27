@@ -1,11 +1,14 @@
-package embedding
+package embedding_test
 
 import (
 	"reflect"
 	"testing"
+
+	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
 )
 
 func TestSplitRanges(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		sizes    []int
 		maxItems int
@@ -19,7 +22,8 @@ func TestSplitRanges(t *testing.T) {
 		"single":               {[]int{7}, 3, 100, [][2]int{{0, 1}}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := splitRanges(tc.sizes, tc.maxItems, tc.maxBytes); !reflect.DeepEqual(got, tc.want) {
+			t.Parallel()
+			if got := embedding.SplitRanges(tc.sizes, tc.maxItems, tc.maxBytes); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})

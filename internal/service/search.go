@@ -8,23 +8,27 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
+
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
-	"go.uber.org/zap"
 )
 
-// Collaborators of the search use case.
 type (
+	// TextEmbedder turns a query into a vector.
 	TextEmbedder interface {
 		EmbedText(ctx context.Context, text string) (embedding.Result, error)
 	}
+	// VectorSearcher finds the nearest image vectors.
 	VectorSearcher interface {
 		Search(ctx context.Context, vector []float32, limit int, model string) ([]qdrant.Hit, error)
 	}
+	// ImageLookup loads image metadata for search hits.
 	ImageLookup interface {
 		GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]domain.Image, error)
 	}
+	// Presigner creates time-limited download URLs.
 	Presigner interface {
 		PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error)
 	}
@@ -45,6 +49,7 @@ type SearchDeps struct {
 // Search implements text-to-image search.
 type Search struct {
 	SearchDeps
+
 	presignTTL time.Duration
 }
 
@@ -56,7 +61,7 @@ func WithSearchPresignTTL(d time.Duration) SearchOption { return func(s *Search)
 
 // NewSearch creates the service.
 func NewSearch(deps SearchDeps, opts ...SearchOption) *Search {
-	s := &Search{SearchDeps: deps, presignTTL: 15 * time.Minute}
+	s := &Search{SearchDeps: deps, presignTTL: defaultPresignTTL}
 	for _, o := range opts {
 		o(s)
 	}
@@ -71,6 +76,7 @@ const (
 // Hit is one search result.
 type Hit struct {
 	ImageView
+
 	Score float32
 }
 
@@ -99,22 +105,28 @@ func (s *Search) Search(ctx context.Context, query string, limit int) (SearchRes
 	}
 	if err != nil {
 		s.Log.Errorw("query embedding failed", "err", err)
-		return SearchResult{}, domain.NewError(domain.KindUnavailable, "embedding_unavailable", "the embedding service is unavailable").Wrap(err)
+		return SearchResult{}, domain.NewError(domain.KindUnavailable, "embedding_unavailable", "the embedding service is unavailable").
+			Wrap(err)
 	}
 	if emb.Model != s.Model {
 		s.Log.Errorw("sidecar model differs from the indexed model", "sidecar", emb.Model, "expected", s.Model)
-		return SearchResult{}, domain.NewError(domain.KindUnavailable, "model_changed", "the embedding model changed; restart the service and re-index")
+		return SearchResult{}, domain.NewError(
+			domain.KindUnavailable,
+			"model_changed",
+			"the embedding model changed; restart the service and re-index",
+		)
 	}
 
 	hits, err := s.Vectors.Search(ctx, emb.Embedding, limit, s.Model)
 	if err != nil {
 		s.Log.Errorw("vector search failed", "err", err)
-		return SearchResult{}, domain.NewError(domain.KindUnavailable, "search_unavailable", "the vector search is unavailable").Wrap(err)
+		return SearchResult{}, domain.NewError(domain.KindUnavailable, "search_unavailable", "the vector search is unavailable").
+			Wrap(err)
 	}
 
 	ids := make([]uuid.UUID, 0, len(hits))
 	for _, h := range hits {
-		if id, err := uuid.Parse(h.ID); err == nil {
+		if id, perr := uuid.Parse(h.ID); perr == nil {
 			ids = append(ids, id)
 		}
 	}
@@ -124,19 +136,20 @@ func (s *Search) Search(ctx context.Context, query string, limit int) (SearchRes
 	}
 	out := SearchResult{Query: query, Model: s.Model, Hits: make([]Hit, 0, len(hits))}
 	for _, h := range hits { // keep the vector store's ranking
-		id, err := uuid.Parse(h.ID)
-		if err != nil {
+		id, perr := uuid.Parse(h.ID)
+		if perr != nil {
 			continue
 		}
 		img, ok := rows[id]
 		if !ok {
 			continue // vector without a database row (deleted/orphaned): not shown
 		}
-		url, err := s.Blobs.PresignGet(ctx, img.S3Key, s.presignTTL)
-		if err != nil {
-			return SearchResult{}, domain.NewError(domain.KindUnavailable, "storage_unavailable", "could not create a download URL").Wrap(err)
+		var url string
+		if url, err = s.Blobs.PresignGet(ctx, img.S3Key, s.presignTTL); err != nil {
+			return SearchResult{}, domain.NewError(domain.KindUnavailable, "storage_unavailable", "could not create a download URL").
+				Wrap(err)
 		}
-		out.Hits = append(out.Hits, Hit{ImageView: ImageView{Image: img, URL: url}, Score: h.Score})
+		out.Hits = append(out.Hits, Hit{Image: img, URL: url, Score: h.Score})
 	}
 	return out, nil
 }

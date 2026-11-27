@@ -60,6 +60,8 @@ func cleanList(in []string) []string {
 
 // defaults lists every key. Viper only maps environment variables to keys it knows, so each
 // setting must appear here, which also documents the available options.
+//
+//nolint:mnd // this table IS the documentation of the default values; named constants would only hide them.
 func defaults() map[string]any {
 	return map[string]any{
 		"log.level":  "info",

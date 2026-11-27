@@ -12,6 +12,21 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
+const (
+	defaultMemoryKiB   = 64 * 1024 // 64 MiB
+	defaultIterations  = 2
+	defaultParallelism = 2
+	defaultSaltLen     = 16
+	defaultKeyLen      = 32
+
+	// Accepted ranges when verifying a stored hash (protects against corrupted or tampered records).
+	minMemoryKiB   = 8
+	maxMemoryKiB   = 1 << 21 // 2 GiB
+	maxIterations  = 20
+	maxParallelism = 64
+	maxKeyLen      = 1024
+)
+
 // Hasher hashes and verifies passwords.
 type Hasher interface {
 	Hash(password string) (string, error)
@@ -45,7 +60,10 @@ func WithParallelism(p uint8) Argon2Option { return func(a *Argon2id) { a.thread
 // NewArgon2id returns a hasher with defaults in line with current OWASP guidance (at least
 // 19 MiB / t=2 / p=1), chosen somewhat stronger.
 func NewArgon2id(opts ...Argon2Option) *Argon2id {
-	a := &Argon2id{memoryKiB: 64 * 1024, time: 2, threads: 2, saltLen: 16, keyLen: 32}
+	a := &Argon2id{
+		memoryKiB: defaultMemoryKiB, time: defaultIterations, threads: defaultParallelism,
+		saltLen: defaultSaltLen, keyLen: defaultKeyLen,
+	}
 	for _, o := range opts {
 		o(a)
 	}
@@ -89,15 +107,16 @@ func (a *Argon2id) Verify(password, encoded string) (bool, error) {
 		}
 	}
 	// Bounds protect against absurd parameters in a corrupted or tampered record.
-	if m < 8 || m > 1<<21 || t < 1 || t > 20 || p < 1 || p > 64 {
+	if m < minMemoryKiB || m > maxMemoryKiB || t < 1 || t > maxIterations || p < 1 || p > maxParallelism {
 		return false, errBadHash
 	}
 	b64 := base64.RawStdEncoding
 	salt, err1 := b64.DecodeString(parts[4])
 	want, err2 := b64.DecodeString(parts[5])
-	if err1 != nil || err2 != nil || len(salt) == 0 || len(want) == 0 {
+	if err1 != nil || err2 != nil || len(salt) == 0 || len(want) == 0 || len(want) > maxKeyLen {
 		return false, errBadHash
 	}
+	//nolint:gosec // G115: t, m and p are range-checked above, len(want) is limited to maxKeyLen.
 	got := argon2.IDKey([]byte(password), salt, uint32(t), uint32(m), uint8(p), uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }

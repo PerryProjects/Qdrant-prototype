@@ -15,33 +15,37 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
+	"go.uber.org/zap"
+
 	"github.com/perryprojects/qdrant-prototype/internal/auth"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
 	"github.com/perryprojects/qdrant-prototype/internal/service"
-	"go.uber.org/zap"
 )
 
-// The use cases the handlers need, as consumer-defined interfaces (implemented by internal/auth and
-// internal/service; faked in tests).
 type (
+	// Authenticator is the sign-in use case (implemented by internal/auth).
 	Authenticator interface {
 		Login(ctx context.Context, email, password string) (auth.Session, error)
 		Refresh(ctx context.Context, token string) (auth.Session, error)
 		Logout(ctx context.Context, token string) error
 		Me(ctx context.Context, id uuid.UUID) (domain.User, error)
 	}
+	// TokenVerifier validates access tokens.
 	TokenVerifier interface {
 		Parse(token string) (*auth.Claims, error)
 	}
+	// ImageService is the image use case (implemented by internal/service).
 	ImageService interface {
 		Upload(ctx context.Context, in service.UploadInput) (service.UploadResult, error)
 		Get(ctx context.Context, id uuid.UUID) (service.ImageView, error)
 		List(ctx context.Context, limit int, after string) ([]service.ImageView, string, error)
 	}
+	// SearchService is the text search use case.
 	SearchService interface {
 		Search(ctx context.Context, query string, limit int) (service.SearchResult, error)
 	}
+	// AdminService is the admin use case.
 	AdminService interface {
 		Stats(ctx context.Context) (map[domain.ImageStatus]int, error)
 		Reindex(ctx context.Context, scope service.ReindexScope) (int, error)
@@ -110,7 +114,7 @@ func WithTrustedProxies(cidrs ...string) Option {
 	return func(s *settings) { s.trustedProxies = cidrs }
 }
 
-// WithTimeouts sets the http.Server timeouts.
+// WithTimeouts sets the [http.Server] timeouts.
 func WithTimeouts(readHeader, read, write, idle time.Duration) Option {
 	return func(s *settings) {
 		s.readHeaderTimeout, s.readTimeout, s.writeTimeout, s.idleTimeout = readHeader, read, write, idle
@@ -139,6 +143,14 @@ type Server struct {
 var openAPISpec []byte
 
 const (
+	defaultMaxUpload         = 25 << 20
+	defaultLoginRatePerMin   = 10
+	defaultReadHeaderTimeout = 10 * time.Second
+	defaultBodyTimeout       = 2 * time.Minute // read, write and idle
+	defaultShutdownTimeout   = 20 * time.Second
+	formParseMaxMemory       = 8 << 20 // larger uploads spill to temporary files instead of RAM
+	authBodyLimit            = 16 * middleware.KB
+
 	refreshCookie  = "refresh_token"
 	authPath       = "/api/v1/auth"
 	multipartSlack = 1 << 20 // multipart framing overhead on top of the file size
@@ -150,9 +162,9 @@ func New(deps Deps, opts ...Option) (*Server, error) {
 		deps.Log = logging.Nop()
 	}
 	s := &Server{deps: deps, cfg: settings{
-		maxUpload: 25 << 20, cookieSecure: true, loginRatePerMin: 10,
-		readHeaderTimeout: 10 * time.Second, readTimeout: 2 * time.Minute, writeTimeout: 2 * time.Minute,
-		idleTimeout: 2 * time.Minute, shutdownTimeout: 20 * time.Second,
+		maxUpload: defaultMaxUpload, cookieSecure: true, loginRatePerMin: defaultLoginRatePerMin,
+		readHeaderTimeout: defaultReadHeaderTimeout, readTimeout: defaultBodyTimeout,
+		writeTimeout: defaultBodyTimeout, idleTimeout: defaultBodyTimeout, shutdownTimeout: defaultShutdownTimeout,
 	}}
 	for _, o := range opts {
 		o(&s.cfg)
@@ -169,9 +181,9 @@ func New(deps Deps, opts ...Option) (*Server, error) {
 		HTTPErrorHandler:   newErrorHandler(deps.Log),
 		JSONSerializer:     jsonV2{},
 		IPExtractor:        ipx,
-		FormParseMaxMemory: 8 << 20, // larger uploads spill to temporary files instead of RAM
+		FormParseMaxMemory: formParseMaxMemory,
 	})
-	if err := s.routes(); err != nil {
+	if err = s.routes(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -192,7 +204,7 @@ func ipExtractor(cidrs []string) (echo.IPExtractor, error) {
 	return echo.ExtractIPFromXFFHeader(opts...), nil
 }
 
-// Handler returns the http.Handler (for tests and custom servers).
+// Handler returns the [http.Handler] (for tests and custom servers).
 func (s *Server) Handler() http.Handler { return s.echo }
 
 // Serve listens on addr until ctx is cancelled. It then reports "not ready" for the configured shutdown
@@ -260,7 +272,7 @@ func (s *Server) routes() error {
 
 	api := e.Group("/api/v1")
 	api.GET("/openapi.json", h.openapi)
-	authG := api.Group("/auth", middleware.BodyLimit(16*middleware.KB))
+	authG := api.Group("/auth", middleware.BodyLimit(authBodyLimit))
 	var limiter []echo.MiddlewareFunc
 	if s.cfg.loginRatePerMin > 0 {
 		limiter = append(limiter, rateLimit(s.deps.Limiter, s.cfg.loginRatePerMin, "auth"))

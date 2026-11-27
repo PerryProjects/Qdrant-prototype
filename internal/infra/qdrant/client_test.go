@@ -10,6 +10,7 @@ import (
 )
 
 func TestEnsureCollectionCreatesAndIsIdempotent(t *testing.T) {
+	t.Parallel()
 	f := qdranttest.New()
 	defer f.Close()
 	c := qdrant.New(f.URL, "imgs")
@@ -33,6 +34,7 @@ func TestEnsureCollectionCreatesAndIsIdempotent(t *testing.T) {
 }
 
 func TestEnsureCollectionRejectsDimensionMismatch(t *testing.T) {
+	t.Parallel()
 	f := qdranttest.New()
 	defer f.Close()
 	c := qdrant.New(f.URL, "imgs")
@@ -46,6 +48,7 @@ func TestEnsureCollectionRejectsDimensionMismatch(t *testing.T) {
 }
 
 func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
+	t.Parallel()
 	f := qdranttest.New()
 	defer f.Close()
 	c := qdrant.New(f.URL, "imgs")
@@ -59,14 +62,37 @@ func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	must(c.UpsertBatch(ctx, []qdrant.Point{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{1, 0, 0}, Model: "m1"}}))
-	must(c.UpsertBatch(ctx, []qdrant.Point{{ID: "00000000-0000-0000-0000-000000000002", Vector: []float32{0.9, 0.1, 0}, Model: "m1"}}))
-	must(c.UpsertBatch(ctx, []qdrant.Point{{ID: "00000000-0000-0000-0000-000000000003", Vector: []float32{0, 1, 0}, Model: "m1"}}))
-	must(c.UpsertBatch(ctx, []qdrant.Point{{ID: "00000000-0000-0000-0000-000000000004", Vector: []float32{1, 0, 0}, Model: "old-model"}}))
+	must(
+		c.UpsertBatch(
+			ctx,
+			[]qdrant.Point{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{1, 0, 0}, Model: "m1"}},
+		),
+	)
+	must(
+		c.UpsertBatch(
+			ctx,
+			[]qdrant.Point{{ID: "00000000-0000-0000-0000-000000000002", Vector: []float32{0.9, 0.1, 0}, Model: "m1"}},
+		),
+	)
+	must(
+		c.UpsertBatch(
+			ctx,
+			[]qdrant.Point{{ID: "00000000-0000-0000-0000-000000000003", Vector: []float32{0, 1, 0}, Model: "m1"}},
+		),
+	)
+	must(
+		c.UpsertBatch(
+			ctx,
+			[]qdrant.Point{
+				{ID: "00000000-0000-0000-0000-000000000004", Vector: []float32{1, 0, 0}, Model: "old-model"},
+			},
+		),
+	)
 
 	hits, err := c.Search(ctx, []float32{1, 0, 0}, 2, "m1")
 	must(err)
-	if len(hits) != 2 || hits[0].ID != "00000000-0000-0000-0000-000000000001" || hits[1].ID != "00000000-0000-0000-0000-000000000002" {
+	if len(hits) != 2 || hits[0].ID != "00000000-0000-0000-0000-000000000001" ||
+		hits[1].ID != "00000000-0000-0000-0000-000000000002" {
 		t.Fatalf("unexpected ranking: %+v", hits)
 	}
 	if hits[0].Payload.Model != "m1" || hits[0].Payload.ImageID != hits[0].ID || hits[0].Score < hits[1].Score {
@@ -81,22 +107,35 @@ func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 		}
 	}
 	// Upsert is idempotent per image ID.
-	must(c.UpsertBatch(ctx, []qdrant.Point{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{0, 0, 1}, Model: "m1"}}))
+	must(
+		c.UpsertBatch(
+			ctx,
+			[]qdrant.Point{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{0, 0, 1}, Model: "m1"}},
+		),
+	)
 	if n := f.Points("imgs"); n != 4 {
 		t.Fatalf("points = %d, want 4 (overwrite, not insert)", n)
 	}
 }
 
 func TestErrorsAreSurfaced(t *testing.T) {
+	t.Parallel()
 	f := qdranttest.New()
 	defer f.Close()
 	c := qdrant.New(f.URL, "missing")
-	if _, err := c.Search(context.Background(), []float32{1}, 1, "m"); err == nil || !strings.Contains(err.Error(), "404") {
+	if _, err := c.Search(
+		context.Background(),
+		[]float32{1},
+		1,
+		"m",
+	); err == nil ||
+		!strings.Contains(err.Error(), "404") {
 		t.Fatalf("want HTTP 404 error, got %v", err)
 	}
 }
 
 func TestUpsertBatchIsOneRequest(t *testing.T) {
+	t.Parallel()
 	f := qdranttest.New()
 	defer f.Close()
 	c := qdrant.New(f.URL, "imgs")

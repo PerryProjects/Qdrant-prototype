@@ -1,7 +1,7 @@
 variable "dev_url" {
   type = string
   # A throw-away database Atlas uses to compute diffs. The default needs Docker; point it at any empty
-  # Postgres database instead with: task db:diff DEV_URL=postgres://user:pw@host/atlas_dev?sslmode=disable
+  # Postgres database instead with: DEV_URL='postgres://user:pw@host/atlas_dev?sslmode=disable&search_path=public' task db:diff -- name
   default = "docker://postgres/17/dev?search_path=public"
 }
 

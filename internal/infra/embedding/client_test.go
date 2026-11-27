@@ -25,6 +25,7 @@ import (
 //	"short"    -> returns a vector with the wrong length
 type fakeSidecar struct {
 	pb.UnimplementedEmbedderServer
+
 	mu       sync.Mutex
 	requests []int // number of items per request
 	maxItems uint32
@@ -65,15 +66,15 @@ func (f *fakeSidecar) answer(inputs []string) (*pb.EmbedResponse, error) {
 }
 
 func (f *fakeSidecar) EmbedTexts(_ context.Context, r *pb.EmbedTextsRequest) (*pb.EmbedResponse, error) {
-	if len(r.Texts) == 0 {
+	if len(r.GetTexts()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "empty batch")
 	}
-	return f.answer(r.Texts)
+	return f.answer(r.GetTexts())
 }
 
 func (f *fakeSidecar) EmbedImages(_ context.Context, r *pb.EmbedImagesRequest) (*pb.EmbedResponse, error) {
-	in := make([]string, len(r.Images))
-	for i, b := range r.Images {
+	in := make([]string, len(r.GetImages()))
+	for i, b := range r.GetImages() {
 		in[i] = string(b)
 	}
 	return f.answer(in)
@@ -87,7 +88,7 @@ func start(t *testing.T, f *fakeSidecar) *embedding.Client {
 	}
 	srv := grpc.NewServer()
 	pb.RegisterEmbedderServer(srv, f)
-	go srv.Serve(lis) //nolint:errcheck
+	go srv.Serve(lis)
 	t.Cleanup(srv.Stop)
 	c, err := embedding.New(lis.Addr().String())
 	if err != nil {
@@ -98,6 +99,7 @@ func start(t *testing.T, f *fakeSidecar) *embedding.Client {
 }
 
 func TestInfoAndSingles(t *testing.T) {
+	t.Parallel()
 	c := start(t, &fakeSidecar{maxItems: 64, maxBytes: 128 << 20})
 	ctx := context.Background()
 	info, err := c.Info(ctx)
@@ -115,6 +117,7 @@ func TestInfoAndSingles(t *testing.T) {
 }
 
 func TestBatchKeepsOrderAndReportsItemErrors(t *testing.T) {
+	t.Parallel()
 	f := &fakeSidecar{}
 	c := start(t, f)
 	b, err := c.EmbedImages(context.Background(), [][]byte{[]byte("a"), []byte("bad"), []byte("ccc")})
@@ -127,19 +130,21 @@ func TestBatchKeepsOrderAndReportsItemErrors(t *testing.T) {
 	if b.Items[0].Embedding[0] != 1 || b.Items[2].Embedding[0] != 3 {
 		t.Fatalf("order not kept: %+v", b.Items)
 	}
-	if !errors.Is(b.Items[1].Err, embedding.ErrInvalidInput) || !strings.Contains(b.Items[1].Err.Error(), "cannot decode image") {
+	if !errors.Is(b.Items[1].Err, embedding.ErrInvalidInput) ||
+		!strings.Contains(b.Items[1].Err.Error(), "cannot decode image") {
 		t.Fatalf("item 1 error = %v", b.Items[1].Err)
 	}
 	if len(f.requests) != 1 || f.requests[0] != 3 {
 		t.Fatalf("expected ONE request with 3 items, got %v", f.requests)
 	}
 	// The single-item helper turns an invalid item into an error.
-	if _, err := c.EmbedImage(context.Background(), []byte("bad")); !errors.Is(err, embedding.ErrInvalidInput) {
+	if _, err = c.EmbedImage(context.Background(), []byte("bad")); !errors.Is(err, embedding.ErrInvalidInput) {
 		t.Fatalf("want ErrInvalidInput, got %v", err)
 	}
 }
 
 func TestErrorClassification(t *testing.T) {
+	t.Parallel()
 	c := start(t, &fakeSidecar{})
 	ctx := context.Background()
 	for _, in := range []string{"boom", "busy"} {
@@ -158,17 +163,19 @@ func TestErrorClassification(t *testing.T) {
 }
 
 func TestUnreachableSidecar(t *testing.T) {
+	t.Parallel()
 	c, err := embedding.New("127.0.0.1:1") // nothing listens here
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if _, err := c.EmbedText(context.Background(), "x"); err == nil || errors.Is(err, embedding.ErrInvalidInput) {
+	if _, err = c.EmbedText(context.Background(), "x"); err == nil || errors.Is(err, embedding.ErrInvalidInput) {
 		t.Fatalf("connection failure must be transient, got %v", err)
 	}
 }
 
 func TestLargeBatchIsSplitByItemLimit(t *testing.T) {
+	t.Parallel()
 	f := &fakeSidecar{maxItems: 4, maxBytes: 128 << 20}
 	c := start(t, f)
 	ctx := context.Background()
@@ -194,13 +201,18 @@ func TestLargeBatchIsSplitByItemLimit(t *testing.T) {
 }
 
 func TestModelChangeInsideSplitBatchIsDetected(t *testing.T) {
+	t.Parallel()
 	f := &fakeSidecar{maxItems: 2, maxBytes: 128 << 20}
 	c := start(t, f)
 	if _, err := c.Info(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	// The second chunk carries another model name: mixing them would corrupt the index.
-	if _, err := c.EmbedTexts(context.Background(), []string{"a", "b", "swap", "d"}); err == nil || !strings.Contains(err.Error(), "model changed") {
+	if _, err := c.EmbedTexts(
+		context.Background(),
+		[]string{"a", "b", "swap", "d"},
+	); err == nil ||
+		!strings.Contains(err.Error(), "model changed") {
 		t.Fatalf("want model-changed error, got %v", err)
 	}
 }

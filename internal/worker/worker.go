@@ -9,27 +9,31 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
+
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/rabbitmq"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/s3"
-	"go.uber.org/zap"
 )
 
-// Collaborators, as consumer-defined interfaces so the logic is unit-testable.
 type (
+	// Repo is the image metadata store.
 	Repo interface {
 		GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]domain.Image, error)
 		MarkIndexed(ctx context.Context, ids []uuid.UUID, model string) error
 		MarkFailed(ctx context.Context, id uuid.UUID, msg string) error
 	}
+	// Blobs reads the image bytes.
 	Blobs interface {
 		Get(ctx context.Context, key string, maxBytes int64) ([]byte, error)
 	}
+	// Embedder turns images into vectors.
 	Embedder interface {
 		EmbedImages(ctx context.Context, images [][]byte) (embedding.Batch, error)
 	}
+	// Vectors stores the vectors.
 	Vectors interface {
 		UpsertBatch(ctx context.Context, points []qdrant.Point) error
 	}
@@ -53,6 +57,7 @@ const (
 // Indexer processes batches of indexing jobs.
 type Indexer struct {
 	Deps
+
 	model         string
 	maxAttempts   int
 	fetchParallel int
@@ -109,7 +114,25 @@ func (ix *Indexer) HandleBatch(ctx context.Context, items []rabbitmq.Item) []rab
 		slots[i] = &slot{item: it}
 	}
 
-	// 1. Parse IDs; a job that appears twice in one batch is processed once.
+	ix.load(ctx, slots)  // 1.+2. parse IDs, load rows in one query, decide what needs work
+	ix.fetch(ctx, slots) // 3. download the originals concurrently
+	ix.embed(ctx, slots) // 4. one sidecar call for everything that was fetched
+	ix.store(ctx, slots) // 5. one Qdrant request, one status update
+
+	out := make([]rabbitmq.Outcome, len(slots))
+	var indexed int
+	for i, s := range slots {
+		out[i] = ix.outcome(ctx, s)
+		if s.done && s.err == nil && len(s.vec) > 0 {
+			indexed++
+		}
+	}
+	ix.Log.Infow("batch processed", "jobs", len(items), "indexed", indexed)
+	return out
+}
+
+// parseIDs validates the job IDs; a job that appears twice in one batch is processed once.
+func parseIDs(slots []*slot) []uuid.UUID {
 	seen := map[uuid.UUID]bool{}
 	var ids []uuid.UUID
 	for _, s := range slots {
@@ -125,8 +148,12 @@ func (ix *Indexer) HandleBatch(ctx context.Context, items []rabbitmq.Item) []rab
 			ids = append(ids, id)
 		}
 	}
+	return ids
+}
 
-	// 2. Load rows in one query; decide what needs work.
+// load fetches all rows in one query and decides which jobs still need work.
+func (ix *Indexer) load(ctx context.Context, slots []*slot) {
+	ids := parseIDs(slots)
 	var rows map[uuid.UUID]domain.Image
 	if len(ids) > 0 {
 		var err error
@@ -152,21 +179,6 @@ func (ix *Indexer) HandleBatch(ctx context.Context, items []rabbitmq.Item) []rab
 			s.img = img
 		}
 	}
-
-	ix.fetch(ctx, slots) // 3. download the originals concurrently
-	ix.embed(ctx, slots) // 4. one sidecar call for everything that was fetched
-	ix.store(ctx, slots) // 5. one Qdrant request, one status update
-
-	out := make([]rabbitmq.Outcome, len(slots))
-	var indexed int
-	for i, s := range slots {
-		out[i] = ix.outcome(ctx, s)
-		if s.done && s.err == nil && len(s.vec) > 0 {
-			indexed++
-		}
-	}
-	ix.Log.Infow("batch processed", "jobs", len(items), "indexed", indexed)
-	return out
 }
 
 func (ix *Indexer) fetch(ctx context.Context, slots []*slot) {
@@ -211,9 +223,13 @@ func (ix *Indexer) embed(ctx context.Context, slots []*slot) {
 	}
 	if batch.Model != ix.model {
 		// The sidecar was swapped under us. Writing these vectors would mix models in one collection.
-		err := fmt.Errorf("sidecar now serves model %q but the worker was started for %q; restart the worker", batch.Model, ix.model)
+		swapped := fmt.Errorf(
+			"sidecar now serves model %q but the worker was started for %q; restart the worker",
+			batch.Model,
+			ix.model,
+		)
 		for _, s := range work {
-			s.fail(err)
+			s.fail(swapped)
 		}
 		return
 	}
@@ -289,7 +305,7 @@ func (ix *Indexer) recordFailure(ctx context.Context, imageID string, cause erro
 		return
 	}
 	// Don't let a cancelled shutdown context lose the status update.
-	if err := ix.Repo.MarkFailed(context.WithoutCancel(ctx), id, cause.Error()); err != nil {
+	if err = ix.Repo.MarkFailed(context.WithoutCancel(ctx), id, cause.Error()); err != nil {
 		ix.Log.Errorw("could not record failure", "image_id", imageID, "err", err)
 	}
 }

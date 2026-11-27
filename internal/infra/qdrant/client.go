@@ -18,6 +18,16 @@ import (
 	"time"
 )
 
+// payloadModel is the payload field that holds the embedding model; searches filter on it.
+const payloadModel = "model"
+
+const (
+	requestTimeout   = 30 * time.Second
+	maxResponseBytes = 16 << 20
+	maxErrorBody     = 300 // longest response body kept in an error message
+)
+
+// Client talks to Qdrant's REST API.
 type Client struct {
 	base       string
 	collection string
@@ -36,7 +46,7 @@ func New(baseURL, collection string, opts ...Option) *Client {
 	c := &Client{
 		base:       strings.TrimRight(baseURL, "/"),
 		collection: collection,
-		http:       &http.Client{Timeout: 30 * time.Second},
+		http:       &http.Client{Timeout: requestTimeout},
 	}
 	for _, o := range opts {
 		o(c)
@@ -78,26 +88,26 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.apiKey != "" {
-		req.Header.Set("api-key", c.apiKey)
+		req.Header.Set("Api-Key", c.apiKey)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("qdrant: %w", err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return fmt.Errorf("qdrant: reading response: %w", err)
 	}
-	if resp.StatusCode/100 != 2 {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		msg := string(data)
-		if len(msg) > 300 {
-			msg = msg[:300]
+		if len(msg) > maxErrorBody {
+			msg = msg[:maxErrorBody]
 		}
 		return &apiError{Status: resp.StatusCode, Body: msg}
 	}
 	if out != nil {
-		if err := json.Unmarshal(data, out); err != nil {
+		if err = json.Unmarshal(data, out); err != nil {
 			return fmt.Errorf("qdrant: decoding response: %w", err)
 		}
 	}
@@ -129,23 +139,31 @@ func (c *Client) EnsureCollection(ctx context.Context, dim int) error {
 			Distance string `json:"distance"`
 		}
 		if json.Unmarshal(info.Result.Config.Params.Vectors, &v) != nil || v.Size == 0 {
-			return fmt.Errorf("qdrant: collection %q does not use a single unnamed vector; use a fresh collection", c.collection)
+			return fmt.Errorf(
+				"qdrant: collection %q does not use a single unnamed vector; use a fresh collection",
+				c.collection,
+			)
 		}
 		if v.Size != dim || !strings.EqualFold(v.Distance, "Cosine") {
-			return fmt.Errorf("qdrant: collection %q has size=%d distance=%s, but the embedding model needs size=%d distance=Cosine; "+
-				"switching models requires a new collection (change QDRANT_COLLECTION) and a full re-index",
-				c.collection, v.Size, v.Distance, dim)
+			return fmt.Errorf(
+				"qdrant: collection %q has size=%d distance=%s, but the embedding model needs size=%d distance=Cosine; "+
+					"switching models requires a new collection (change QDRANT_COLLECTION) and a full re-index",
+				c.collection,
+				v.Size,
+				v.Distance,
+				dim,
+			)
 		}
 	case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
 		req := map[string]any{"vectors": map[string]any{"size": dim, "distance": "Cosine"}}
-		if err := c.do(ctx, http.MethodPut, c.path(""), req, nil); err != nil {
+		if err = c.do(ctx, http.MethodPut, c.path(""), req, nil); err != nil {
 			return fmt.Errorf("creating collection: %w", err)
 		}
 	default:
 		return err
 	}
-	idx := map[string]any{"field_name": "model", "field_schema": "keyword"}
-	if err := c.do(ctx, http.MethodPut, c.path("/index?wait=true"), idx, nil); err != nil {
+	idx := map[string]any{"field_name": payloadModel, "field_schema": "keyword"}
+	if err = c.do(ctx, http.MethodPut, c.path("/index?wait=true"), idx, nil); err != nil {
 		return fmt.Errorf("creating payload index: %w", err)
 	}
 	return nil
@@ -168,7 +186,7 @@ func (c *Client) UpsertBatch(ctx context.Context, points []Point) error {
 		pts[i] = map[string]any{
 			"id":      p.ID,
 			"vector":  p.Vector,
-			"payload": map[string]any{"image_id": p.ID, "model": p.Model},
+			"payload": map[string]any{"image_id": p.ID, payloadModel: p.Model},
 		}
 	}
 	return c.do(ctx, http.MethodPut, c.path("/points?wait=true"), map[string]any{"points": pts}, nil)
@@ -180,7 +198,9 @@ func (c *Client) Search(ctx context.Context, vector []float32, limit int, model 
 		"query":        vector,
 		"limit":        limit,
 		"with_payload": true,
-		"filter":       map[string]any{"must": []map[string]any{{"key": "model", "match": map[string]any{"value": model}}}},
+		"filter": map[string]any{
+			"must": []map[string]any{{"key": payloadModel, "match": map[string]any{"value": model}}},
+		},
 	}
 	var resp struct {
 		Result struct {

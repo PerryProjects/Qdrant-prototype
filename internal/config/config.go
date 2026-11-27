@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// minJWTSecretLen is the shortest accepted HMAC secret (256 bit for HS256).
+const minJWTSecretLen = 32
+
 // Config is the complete application configuration.
 type Config struct {
 	Log      Log      `mapstructure:"log"`
@@ -140,19 +143,43 @@ func (c *Config) Validate(needs Need) error {
 	}
 	if needs&NeedRabbitMQ != 0 {
 		req(c.RabbitMQ.URL != "", "rabbitmq.url", "required (env RABBITMQ_URL)")
-		req(c.Worker.Concurrency > 0 && c.Worker.BatchSize > 0 && c.Worker.MaxAttempts > 0, "worker.*", "concurrency, batch_size and max_attempts must be > 0")
-		req(c.Worker.BatchWait >= 0 && c.Worker.RetryDelay >= 0, "worker.*", "batch_wait and retry_delay must not be negative")
+		req(
+			c.Worker.Concurrency > 0 && c.Worker.BatchSize > 0 && c.Worker.MaxAttempts > 0,
+			"worker.*",
+			"concurrency, batch_size and max_attempts must be > 0",
+		)
+		req(
+			c.Worker.BatchWait >= 0 && c.Worker.RetryDelay >= 0,
+			"worker.*",
+			"batch_wait and retry_delay must not be negative",
+		)
 	}
 	if needs&NeedAuth != 0 {
-		req(len(c.Auth.JWTSecret) >= 32, "auth.jwt_secret", "required, at least 32 bytes (env AUTH_JWT_SECRET); generate with `openssl rand -base64 48`")
+		req(
+			len(c.Auth.JWTSecret) >= minJWTSecretLen,
+			"auth.jwt_secret",
+			"required, at least 32 bytes (env AUTH_JWT_SECRET); generate with `openssl rand -base64 48`",
+		)
 		req(c.Auth.Issuer != "" && c.Auth.Audience != "", "auth.issuer/audience", "required")
-		req(c.Auth.AccessTTL > 0 && c.Auth.RefreshTTL > c.Auth.AccessTTL, "auth.access_ttl/refresh_ttl", "access_ttl must be > 0 and shorter than refresh_ttl")
-		req((c.Auth.BootstrapEmail == "") == (c.Auth.BootstrapPassword == ""), "auth.bootstrap_email/bootstrap_password", "set both or neither")
+		req(
+			c.Auth.AccessTTL > 0 && c.Auth.RefreshTTL > c.Auth.AccessTTL,
+			"auth.access_ttl/refresh_ttl",
+			"access_ttl must be > 0 and shorter than refresh_ttl",
+		)
+		req(
+			(c.Auth.BootstrapEmail == "") == (c.Auth.BootstrapPassword == ""),
+			"auth.bootstrap_email/bootstrap_password",
+			"set both or neither",
+		)
 	}
 	if needs&NeedHTTP != 0 {
 		req(c.HTTP.Addr != "", "http.addr", "required")
 		req(c.HTTP.MaxUploadBytes > 0, "http.max_upload_bytes", "must be > 0")
-		req(c.HTTP.ShutdownDelay >= 0 && c.HTTP.ShutdownTimeout > 0, "http.shutdown_delay/shutdown_timeout", "delay must not be negative, timeout must be > 0")
+		req(
+			c.HTTP.ShutdownDelay >= 0 && c.HTTP.ShutdownTimeout > 0,
+			"http.shutdown_delay/shutdown_timeout",
+			"delay must not be negative, timeout must be > 0",
+		)
 	}
 	return errors.Join(errs...)
 }
@@ -163,7 +190,7 @@ func validURL(s string) bool {
 }
 
 // PublicS3Endpoint returns the endpoint to use in presigned URLs.
-func (c *Config) PublicS3Endpoint() (endpoint string, useSSL bool) {
+func (c *Config) PublicS3Endpoint() (string, bool) {
 	if strings.TrimSpace(c.S3.PublicEndpoint) == "" {
 		return c.S3.Endpoint, c.S3.UseSSL
 	}

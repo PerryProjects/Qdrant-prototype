@@ -1,4 +1,4 @@
-// Package queue is the RabbitMQ layer: a durable work queue with a delayed-retry queue
+// Package rabbitmq is the RabbitMQ layer: a durable work queue with a delayed-retry queue
 // (per-message TTL + dead-lettering back into the work queue) and a dead-letter queue for jobs
 // that gave up.
 //
@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -26,6 +27,12 @@ const (
 	DeadQueue  = "image.index.dead"
 
 	attemptHeader = "x-attempt"
+
+	defaultBatchSize   = 8
+	defaultBatchWait   = 100 * time.Millisecond
+	defaultConcurrency = 2
+	defaultRetryDelay  = 30 * time.Second
+	finishTimeout      = 30 * time.Second // acknowledging a processed batch must survive shutdown
 )
 
 // Job asks the worker to (re-)index one image.
@@ -166,7 +173,7 @@ func (p *Publisher) publish(ctx context.Context, queue string, body []byte, atte
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var lastErr error
-	for try := 0; try < 2; try++ { // second try after reconnecting
+	for range 2 { // second try after reconnecting
 		if p.conn == nil || p.conn.IsClosed() || p.ch == nil || p.ch.IsClosed() {
 			if err := p.connect(); err != nil {
 				return err
@@ -184,10 +191,16 @@ func (p *Publisher) publish(ctx context.Context, queue string, body []byte, atte
 	return lastErr
 }
 
-func (p *Publisher) publishOnce(ctx context.Context, queue string, body []byte, attempt int, expiry time.Duration) error {
+func (p *Publisher) publishOnce(
+	ctx context.Context,
+	queue string,
+	body []byte,
+	attempt int,
+	expiry time.Duration,
+) error {
 	headers := amqp.Table{}
 	if attempt > 0 {
-		headers[attemptHeader] = int32(attempt)
+		headers[attemptHeader] = int32(min(attempt, math.MaxInt32))
 	}
 	msg := amqp.Publishing{
 		ContentType:  "application/json",
@@ -217,7 +230,10 @@ func (p *Publisher) publishOnce(ctx context.Context, queue string, body []byte, 
 // are acknowledged individually according to the outcome the handler reports for them. Unacknowledged
 // messages (e.g. on shutdown or a crash) are redelivered by the broker.
 func Consume(ctx context.Context, url string, deps Deps, handle BatchHandler, opts ...ConsumeOption) error {
-	cfg := consumeConfig{batchSize: 8, batchWait: 100 * time.Millisecond, concurrency: 2, retryDelay: 30 * time.Second}
+	cfg := consumeConfig{
+		batchSize: defaultBatchSize, batchWait: defaultBatchWait,
+		concurrency: defaultConcurrency, retryDelay: defaultRetryDelay,
+	}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -234,10 +250,10 @@ func Consume(ctx context.Context, url string, deps Deps, handle BatchHandler, op
 	if err != nil {
 		return err
 	}
-	if err := declare(ch); err != nil {
+	if err = declare(ch); err != nil {
 		return fmt.Errorf("rabbitmq: declare: %w", err)
 	}
-	if err := ch.Qos(cfg.batchSize*cfg.concurrency, 0, false); err != nil {
+	if err = ch.Qos(cfg.batchSize*cfg.concurrency, 0, false); err != nil {
 		return err
 	}
 	// Retry/dead publishing uses its own confirmed publisher so a handler never blocks the consumer channel.
@@ -257,48 +273,60 @@ func Consume(ctx context.Context, url string, deps Deps, handle BatchHandler, op
 	defer wg.Wait() // in-flight batches finish before the connection is closed
 	sem := make(chan struct{}, cfg.concurrency)
 	for {
-		var batch []amqp.Delivery
-		select {
-		case <-ctx.Done():
-			return nil
-		case e := <-closed:
-			return fmt.Errorf("rabbitmq: connection closed: %v", e)
-		case d, ok := <-deliveries:
-			if !ok {
-				return errors.New("rabbitmq: delivery channel closed")
-			}
-			batch = append(batch, d)
+		// A fresh variable per iteration: the goroutine below keeps using this batch.
+		batch, collectErr := collect(ctx, deliveries, closed, cfg)
+		if collectErr != nil || batch == nil {
+			return collectErr // nil batch with nil error: ctx cancelled
 		}
-		timer := time.NewTimer(cfg.batchWait)
-	fill:
-		for len(batch) < cfg.batchSize {
-			select {
-			case d, ok := <-deliveries:
-				if !ok {
-					break fill // handled by the next outer iteration
-				}
-				batch = append(batch, d)
-			case <-timer.C:
-				break fill
-			case <-ctx.Done():
-				timer.Stop()
-				return nil // the collected, unacknowledged messages are redelivered by the broker
-			}
-		}
-		timer.Stop()
-
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
 			return nil
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-sem }()
 			processBatch(ctx, pub, log, batch, handle, cfg.retryDelay)
-		}()
+		})
 	}
+}
+
+// collect blocks for the first delivery, then waits up to cfg.batchWait for more until the batch is
+// full. It returns (nil, nil) when ctx is cancelled; the collected, unacknowledged messages are then
+// redelivered by the broker.
+func collect(
+	ctx context.Context,
+	deliveries <-chan amqp.Delivery,
+	closed <-chan *amqp.Error,
+	cfg consumeConfig,
+) ([]amqp.Delivery, error) {
+	var batch []amqp.Delivery
+	select {
+	case <-ctx.Done():
+		return nil, nil
+	case e := <-closed:
+		return nil, fmt.Errorf("rabbitmq: connection closed: %w", e)
+	case d, ok := <-deliveries:
+		if !ok {
+			return nil, errors.New("rabbitmq: delivery channel closed")
+		}
+		batch = append(batch, d)
+	}
+	timer := time.NewTimer(cfg.batchWait)
+	defer timer.Stop()
+	for len(batch) < cfg.batchSize {
+		select {
+		case d, ok := <-deliveries:
+			if !ok {
+				return batch, nil // the closed channel is reported by the next call
+			}
+			batch = append(batch, d)
+		case <-timer.C:
+			return batch, nil
+		case <-ctx.Done():
+			return nil, nil
+		}
+	}
+	return batch, nil
 }
 
 func attemptOf(d amqp.Delivery) int {
@@ -311,9 +339,16 @@ func attemptOf(d amqp.Delivery) int {
 	return 1
 }
 
-func processBatch(ctx context.Context, pub *Publisher, log *zap.SugaredLogger, deliveries []amqp.Delivery, handle BatchHandler, retryDelay time.Duration) {
+func processBatch(
+	ctx context.Context,
+	pub *Publisher,
+	log *zap.SugaredLogger,
+	deliveries []amqp.Delivery,
+	handle BatchHandler,
+	retryDelay time.Duration,
+) {
 	// Use a context that survives shutdown so a finished job is never half-acknowledged.
-	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancel()
 
 	var items []Item
@@ -335,7 +370,13 @@ func processBatch(ctx context.Context, pub *Publisher, log *zap.SugaredLogger, d
 
 	outcomes := handle(ctx, items)
 	if len(outcomes) != len(items) {
-		log.Errorw("handler returned the wrong number of outcomes; retrying the batch", "items", len(items), "outcomes", len(outcomes))
+		log.Errorw(
+			"handler returned the wrong number of outcomes; retrying the batch",
+			"items",
+			len(items),
+			"outcomes",
+			len(outcomes),
+		)
 		outcomes = make([]Outcome, len(items))
 		for i := range outcomes {
 			outcomes[i] = Retry
@@ -346,7 +387,15 @@ func processBatch(ctx context.Context, pub *Publisher, log *zap.SugaredLogger, d
 	}
 }
 
-func finish(ctx context.Context, pub *Publisher, log *zap.SugaredLogger, d amqp.Delivery, it Item, outcome Outcome, retryDelay time.Duration) {
+func finish(
+	ctx context.Context,
+	pub *Publisher,
+	log *zap.SugaredLogger,
+	d amqp.Delivery,
+	it Item,
+	outcome Outcome,
+	retryDelay time.Duration,
+) {
 	switch outcome {
 	case Done:
 		_ = d.Ack(false)
@@ -357,6 +406,8 @@ func finish(ctx context.Context, pub *Publisher, log *zap.SugaredLogger, d amqp.
 			return
 		}
 		_ = d.Ack(false)
+	case Dead:
+		fallthrough
 	default:
 		if err := pub.publish(ctx, DeadQueue, d.Body, it.Attempt, 0); err != nil {
 			log.Errorw("could not move job to dead-letter queue, requeueing", "image_id", it.Job.ImageID, "err", err)

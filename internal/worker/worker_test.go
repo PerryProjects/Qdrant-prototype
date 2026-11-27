@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
@@ -111,7 +112,10 @@ func (e *env) EmbedImages(_ context.Context, imgs [][]byte) (embedding.Batch, er
 	b := embedding.Batch{Model: e.embedMod, Dim: 2}
 	for _, im := range imgs {
 		if e.embedBad[string(im)] {
-			b.Items = append(b.Items, embedding.Item{Err: fmt.Errorf("%w: cannot decode image", embedding.ErrInvalidInput)})
+			b.Items = append(
+				b.Items,
+				embedding.Item{Err: fmt.Errorf("%w: cannot decode image", embedding.ErrInvalidInput)},
+			)
 		} else {
 			b.Items = append(b.Items, embedding.Item{Embedding: []float32{float32(len(im)), 1}})
 		}
@@ -142,6 +146,7 @@ func ids(items ...rabbitmq.Item) []uuid.UUID {
 }
 
 func TestBatchUsesOneQueryOneRPCAndOneUpsert(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	items := []rabbitmq.Item{e.add("a"), e.add("bb"), e.add("ccc"), e.add("dddd")}
 	out := e.indexer().HandleBatch(context.Background(), items)
@@ -150,9 +155,16 @@ func TestBatchUsesOneQueryOneRPCAndOneUpsert(t *testing.T) {
 			t.Fatalf("item %d: outcome %v", i, o)
 		}
 	}
-	if e.getManyCalls != 1 || len(e.embedCalls) != 1 || e.embedCalls[0] != 4 || len(e.upsertCalls) != 1 || len(e.upsertCalls[0]) != 4 || e.markIndexedCalls != 1 {
-		t.Fatalf("db queries=%d, sidecar calls=%v, upserts=%d, status updates=%d: want 1 / [4] / 1 request with 4 points / 1",
-			e.getManyCalls, e.embedCalls, len(e.upsertCalls), e.markIndexedCalls)
+	if e.getManyCalls != 1 || len(e.embedCalls) != 1 || e.embedCalls[0] != 4 || len(e.upsertCalls) != 1 ||
+		len(e.upsertCalls[0]) != 4 ||
+		e.markIndexedCalls != 1 {
+		t.Fatalf(
+			"db queries=%d, sidecar calls=%v, upserts=%d, status updates=%d: want 1 / [4] / 1 request with 4 points / 1",
+			e.getManyCalls,
+			e.embedCalls,
+			len(e.upsertCalls),
+			e.markIndexedCalls,
+		)
 	}
 	// Each point must carry its own image's vector (order mix-ups would silently corrupt the index).
 	for i, p := range e.upsertCalls[0] {
@@ -168,6 +180,7 @@ func TestBatchUsesOneQueryOneRPCAndOneUpsert(t *testing.T) {
 }
 
 func TestOneBadImageDoesNotAffectTheRest(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	good1, bad, good2 := e.add("a"), e.add("corrupt"), e.add("ccc")
 	e.embedBad["corrupt"] = true
@@ -188,6 +201,7 @@ func TestOneBadImageDoesNotAffectTheRest(t *testing.T) {
 }
 
 func TestSkipsIndexedUnlessForcedOrOtherModel(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	it := e.add("a")
 	id := ids(it)[0]
@@ -195,12 +209,16 @@ func TestSkipsIndexedUnlessForcedOrOtherModel(t *testing.T) {
 	r.Status, r.Model = domain.StatusIndexed, "m1"
 	e.rows[id] = r
 
-	if out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{it}); out[0] != rabbitmq.Done || len(e.embedCalls) != 0 {
+	if out := e.indexer().
+		HandleBatch(context.Background(), []rabbitmq.Item{it}); out[0] != rabbitmq.Done ||
+		len(e.embedCalls) != 0 {
 		t.Fatalf("outcome %v embed calls %v; want skipped", out, e.embedCalls)
 	}
 	forced := it
 	forced.Job.Force = true
-	if out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{forced}); out[0] != rabbitmq.Done || len(e.embedCalls) != 1 {
+	if out := e.indexer().
+		HandleBatch(context.Background(), []rabbitmq.Item{forced}); out[0] != rabbitmq.Done ||
+		len(e.embedCalls) != 1 {
 		t.Fatalf("forced: outcome %v embed calls %v", out, e.embedCalls)
 	}
 	r.Model = "old-model" // indexed by an older model -> must be re-embedded without force
@@ -212,6 +230,7 @@ func TestSkipsIndexedUnlessForcedOrOtherModel(t *testing.T) {
 }
 
 func TestSkippedItemsAreNotSentToTheSidecar(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	fresh, done := e.add("a"), e.add("bb")
 	id := ids(done)[0]
@@ -225,6 +244,7 @@ func TestSkippedItemsAreNotSentToTheSidecar(t *testing.T) {
 }
 
 func TestPermanentFailuresGoDeadImmediately(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	missingBlob, missingRow := e.add("a"), rabbitmq.Item{Job: rabbitmq.Job{ImageID: uuid.NewString()}, Attempt: 1}
 	e.blobErr[e.rows[ids(missingBlob)[0]].S3Key] = fmt.Errorf("%w: k", s3.ErrNotFound)
@@ -244,6 +264,7 @@ func TestPermanentFailuresGoDeadImmediately(t *testing.T) {
 }
 
 func TestTransientBatchFailureRetriesEveryoneThenGivesUp(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	a, b := e.add("a"), e.add("bb")
 	e.upsertErr = errors.New("qdrant down")
@@ -265,6 +286,7 @@ func TestTransientBatchFailureRetriesEveryoneThenGivesUp(t *testing.T) {
 }
 
 func TestSidecarOutageIsTransient(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	e.embedErr = errors.New("embedding: sidecar returned Unavailable")
 	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{e.add("a"), e.add("bb")})
@@ -274,6 +296,7 @@ func TestSidecarOutageIsTransient(t *testing.T) {
 }
 
 func TestDatabaseOutageIsTransient(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	e.getErr = errors.New("connection refused")
 	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{e.add("a")})
@@ -283,6 +306,7 @@ func TestDatabaseOutageIsTransient(t *testing.T) {
 }
 
 func TestModelSwapUnderneathIsNotWritten(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	e.embedMod = "m2"
 	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{e.add("a"), e.add("bb")})
@@ -292,6 +316,7 @@ func TestModelSwapUnderneathIsNotWritten(t *testing.T) {
 }
 
 func TestDuplicateJobsInOneBatchAreProcessedOnce(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	it := e.add("a")
 	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{it, it})
@@ -301,9 +326,10 @@ func TestDuplicateJobsInOneBatchAreProcessedOnce(t *testing.T) {
 }
 
 func TestDownloadsAreBoundedAndParallel(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	var items []rabbitmq.Item
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		items = append(items, e.add(fmt.Sprintf("img%d", i)))
 	}
 	ix := e.indexer(worker.WithFetchParallel(3))
@@ -317,6 +343,7 @@ func TestDownloadsAreBoundedAndParallel(t *testing.T) {
 }
 
 func TestStatusUpdateFailureRetriesAfterVectorsWereWritten(t *testing.T) {
+	t.Parallel()
 	e := newEnv()
 	e.markErr = errors.New("db down")
 	items := []rabbitmq.Item{e.add("a"), e.add("bb")}
@@ -325,7 +352,11 @@ func TestStatusUpdateFailureRetriesAfterVectorsWereWritten(t *testing.T) {
 		t.Fatalf("outcomes %v, want Retry", out)
 	}
 	if len(e.upsertCalls) != 1 || len(e.indexed) != 0 {
-		t.Fatalf("vectors are written (idempotent upsert) but nothing may be marked indexed: upserts=%d indexed=%d", len(e.upsertCalls), len(e.indexed))
+		t.Fatalf(
+			"vectors are written (idempotent upsert) but nothing may be marked indexed: upserts=%d indexed=%d",
+			len(e.upsertCalls),
+			len(e.indexed),
+		)
 	}
 	// Retry succeeds once the database is back; the upsert simply overwrites the same points.
 	e.markErr = nil

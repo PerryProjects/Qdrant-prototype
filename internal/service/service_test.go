@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
@@ -92,7 +93,9 @@ func (m *mem) IDs(_ context.Context, onlyUnindexed bool) iter.Seq2[uuid.UUID, er
 	}
 }
 func (m *mem) Stats(context.Context) (map[domain.ImageStatus]int, error) {
-	return map[domain.ImageStatus]int{domain.StatusPending: len(m.rows)}, nil
+	return map[domain.ImageStatus]int{
+		domain.StatusPending: len(m.rows), domain.StatusIndexed: 0, domain.StatusFailed: 0,
+	}, nil
 }
 func (m *mem) Put(_ context.Context, key string, r io.Reader, size int64, _ string) error {
 	if m.putErr != nil {
@@ -143,19 +146,32 @@ func imageService(m *mem, opts ...service.ImageOption) *service.Images {
 
 func upload(t *testing.T, s *service.Images, data []byte) (service.UploadResult, error) {
 	t.Helper()
-	return s.Upload(context.Background(), service.UploadInput{OwnerID: uuid.New(), Filename: "cat.png", Size: int64(len(data)), Content: bytes.NewReader(data)})
+	return s.Upload(
+		context.Background(),
+		service.UploadInput{
+			OwnerID:  uuid.New(),
+			Filename: "cat.png",
+			Size:     int64(len(data)),
+			Content:  bytes.NewReader(data),
+		},
+	)
 }
 
 func TestUploadStreamsRecordsAndEnqueues(t *testing.T) {
+	t.Parallel()
 	m := newMem()
 	data := pngBytes()
 	owner := uuid.New()
-	res, err := imageService(m).Upload(context.Background(), service.UploadInput{OwnerID: owner, Filename: "cat.png", Size: int64(len(data)), Content: bytes.NewReader(data)})
+	res, err := imageService(
+		m,
+	).Upload(context.Background(), service.UploadInput{OwnerID: owner, Filename: "cat.png", Size: int64(len(data)), Content: bytes.NewReader(data)})
 	if err != nil || !res.Queued {
 		t.Fatalf("%+v, %v", res, err)
 	}
 	row := m.rows[res.ID]
-	if row.ContentType != "image/png" || row.S3Key != "images/"+res.ID.String() || row.OwnerID == nil || *row.OwnerID != owner || row.SizeBytes != int64(len(data)) {
+	if row.ContentType != "image/png" || row.S3Key != "images/"+res.ID.String() || row.OwnerID == nil ||
+		*row.OwnerID != owner ||
+		row.SizeBytes != int64(len(data)) {
 		t.Fatalf("row: %+v", row)
 	}
 	if !bytes.Equal(m.blobs[row.S3Key], data) {
@@ -167,6 +183,7 @@ func TestUploadStreamsRecordsAndEnqueues(t *testing.T) {
 }
 
 func TestUploadRejections(t *testing.T) {
+	t.Parallel()
 	s := imageService(newMem(), service.WithMaxUpload(1024))
 	for name, tc := range map[string]struct {
 		data []byte
@@ -183,9 +200,15 @@ func TestUploadRejections(t *testing.T) {
 }
 
 func TestUploadFailureModes(t *testing.T) {
+	t.Parallel()
 	m := newMem()
 	m.putErr = errors.New("s3 down")
-	if _, err := upload(t, imageService(m), pngBytes()); domain.KindOf(err) != domain.KindUnavailable || len(m.rows) != 0 {
+	if _, err := upload(
+		t,
+		imageService(m),
+		pngBytes(),
+	); domain.KindOf(err) != domain.KindUnavailable ||
+		len(m.rows) != 0 {
 		t.Fatalf("storage failure: %v rows=%d", err, len(m.rows))
 	}
 	m = newMem()
@@ -197,6 +220,7 @@ func TestUploadFailureModes(t *testing.T) {
 }
 
 func TestListAndGetAddPresignedURLs(t *testing.T) {
+	t.Parallel()
 	m := newMem()
 	res, _ := upload(t, imageService(m), pngBytes())
 	s := imageService(m)
@@ -208,7 +232,7 @@ func TestListAndGetAddPresignedURLs(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].URL == "" || next != "next-cursor" {
 		t.Fatalf("%+v %q %v", items, next, err)
 	}
-	if _, err := s.Get(context.Background(), uuid.New()); !errors.Is(err, domain.ErrNotFound) {
+	if _, err = s.Get(context.Background(), uuid.New()); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("unknown id: %v", err)
 	}
 }
@@ -220,10 +244,13 @@ func hit(id uuid.UUID, score float32) qdrant.Hit {
 }
 
 func searchService(m *mem, opts ...service.SearchOption) *service.Search {
-	return service.NewSearch(service.SearchDeps{Embedder: m, Vectors: m, Images: m, Blobs: m, Log: logging.Nop(), Model: "m1"}, opts...)
+	return service.NewSearch(
+		service.SearchDeps{Embedder: m, Vectors: m, Images: m, Blobs: m, Log: logging.Nop(), Model: "m1"},
+		opts...)
 }
 
 func TestSearchKeepsRankingSkipsOrphans(t *testing.T) {
+	t.Parallel()
 	m := newMem()
 	a, b, orphan := uuid.New(), uuid.New(), uuid.New()
 	m.rows[a] = domain.Image{ID: a, S3Key: "images/a", Filename: "a.jpg"}
@@ -234,7 +261,8 @@ func TestSearchKeepsRankingSkipsOrphans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Query != "hund am strand" || res.Model != "m1" || len(res.Hits) != 2 || res.Hits[0].ID != b || res.Hits[1].ID != a {
+	if res.Query != "hund am strand" || res.Model != "m1" || len(res.Hits) != 2 || res.Hits[0].ID != b ||
+		res.Hits[1].ID != a {
 		t.Fatalf("%+v", res)
 	}
 	if res.Hits[0].Score != 0.9 || res.Hits[0].URL == "" {
@@ -246,6 +274,7 @@ func TestSearchKeepsRankingSkipsOrphans(t *testing.T) {
 }
 
 func TestSearchValidationAndUpstreamFailures(t *testing.T) {
+	t.Parallel()
 	m := newMem()
 	s := searchService(m)
 	for name, tc := range map[string]struct {
@@ -271,6 +300,7 @@ func TestSearchValidationAndUpstreamFailures(t *testing.T) {
 }
 
 func TestReindexScopes(t *testing.T) {
+	t.Parallel()
 	m := newMem()
 	pending, indexed := uuid.New(), uuid.New()
 	m.rows[pending] = domain.Image{ID: pending, Status: domain.StatusPending}
@@ -286,11 +316,11 @@ func TestReindexScopes(t *testing.T) {
 	if err != nil || n != 2 || !m.jobs[0].force || !m.jobs[1].force {
 		t.Fatalf("all: n=%d %v jobs=%+v", n, err, m.jobs)
 	}
-	if _, err := admin.Reindex(context.Background(), "bogus"); domain.KindOf(err) != domain.KindInvalid {
+	if _, err = admin.Reindex(context.Background(), "bogus"); domain.KindOf(err) != domain.KindInvalid {
 		t.Fatalf("bad scope: %v", err)
 	}
 	m.enqueueErr = errors.New("rabbit down")
-	if _, err := admin.Reindex(context.Background(), service.ScopeAll); domain.KindOf(err) != domain.KindUnavailable {
+	if _, err = admin.Reindex(context.Background(), service.ScopeAll); domain.KindOf(err) != domain.KindUnavailable {
 		t.Fatalf("queue down: %v", err)
 	}
 }

@@ -8,9 +8,21 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
+)
+
+const (
+	keyStatus  = "status"
+	keyPoints  = "points"
+	keyModel   = "model"
+	keyVectors = "vectors"
+	keyOpID    = "operation_id"
+	opUpsert   = 2 // operation id reported for point upserts
+	keyPayload = "payload"
+	statusDone = "completed"
+	fakeTime   = 0.001 // the "time" field of every reply
 )
 
 type point struct {
@@ -23,13 +35,16 @@ type collection struct {
 	points map[string]point
 }
 
+// Fake is an in-memory Qdrant server. Requests is recorded for assertions.
 type Fake struct {
 	*httptest.Server
+
 	mu          sync.Mutex
 	collections map[string]*collection
 	Requests    []string // "METHOD path", for assertions
 }
 
+// New starts a fake server; callers must Close it.
 func New() *Fake {
 	f := &Fake{collections: map[string]*collection{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
@@ -49,11 +64,11 @@ func (f *Fake) Points(name string) int {
 func reply(w http.ResponseWriter, status int, result any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if status/100 == 2 {
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "time": 0.001, "result": result})
+	if status >= http.StatusOK && status < http.StatusMultipleChoices {
+		_ = json.NewEncoder(w).Encode(map[string]any{keyStatus: "ok", "time": fakeTime, "result": result})
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"status": map[string]any{"error": result}, "time": 0.001})
+	_ = json.NewEncoder(w).Encode(map[string]any{keyStatus: map[string]any{"error": result}, "time": fakeTime})
 }
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +78,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/") // collections/{name}/...
 	if len(parts) < 2 || parts[0] != "collections" {
-		reply(w, 404, "not found")
+		reply(w, http.StatusNotFound, "not found")
 		return
 	}
 	name, rest := parts[1], strings.Join(parts[2:], "/")
@@ -76,101 +91,153 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case rest == "" && r.Method == http.MethodGet:
-		if col == nil {
-			reply(w, 404, "Not found: Collection `"+name+"` doesn't exist!")
-			return
-		}
-		reply(w, 200, map[string]any{"config": map[string]any{"params": map[string]any{
-			"vectors": map[string]any{"size": col.size, "distance": "Cosine"}}}})
+		f.getCollection(w, name, col)
 	case rest == "" && r.Method == http.MethodPut:
-		v, _ := body["vectors"].(map[string]any)
-		size, _ := v["size"].(float64)
-		if size <= 0 || v["distance"] != "Cosine" {
-			reply(w, 400, "bad vectors config")
-			return
-		}
-		f.collections[name] = &collection{size: int(size), points: map[string]point{}}
-		reply(w, 200, true)
+		f.createCollection(w, name, body)
 	case rest == "index" && r.Method == http.MethodPut:
-		if col == nil {
-			reply(w, 404, "collection missing")
-			return
-		}
-		if body["field_name"] != "model" || body["field_schema"] != "keyword" {
-			reply(w, 400, "unexpected index request")
-			return
-		}
-		reply(w, 200, map[string]any{"operation_id": 1, "status": "completed"})
-	case rest == "points" && r.Method == http.MethodPut:
-		if col == nil {
-			reply(w, 404, "collection missing")
-			return
-		}
-		pts, _ := body["points"].([]any)
-		for _, p := range pts {
-			pm := p.(map[string]any)
-			id, _ := pm["id"].(string)
-			raw, _ := pm["vector"].([]any)
-			if id == "" || len(raw) != col.size {
-				reply(w, 400, "bad point: id empty or wrong vector size")
-				return
-			}
-			vec := make([]float32, len(raw))
-			for i, x := range raw {
-				vec[i] = float32(x.(float64))
-			}
-			payload, _ := pm["payload"].(map[string]any)
-			col.points[id] = point{vector: vec, payload: payload}
-		}
-		reply(w, 200, map[string]any{"operation_id": 2, "status": "completed"})
-	case rest == "points/query" && r.Method == http.MethodPost:
-		if col == nil {
-			reply(w, 404, "collection missing")
-			return
-		}
-		qraw, ok := body["query"].([]any)
-		if !ok || len(qraw) != col.size {
-			reply(w, 400, "query must be a vector of the collection's size")
-			return
-		}
-		q := make([]float32, len(qraw))
-		for i, x := range qraw {
-			q[i] = float32(x.(float64))
-		}
-		limit := int(body["limit"].(float64))
-		wantModel := ""
-		if fl, ok := body["filter"].(map[string]any); ok {
-			for _, c := range fl["must"].([]any) {
-				cm := c.(map[string]any)
-				if cm["key"] == "model" {
-					wantModel, _ = cm["match"].(map[string]any)["value"].(string)
-				}
-			}
-		}
-		type scored struct {
-			id    string
-			score float64
-			p     point
-		}
-		var all []scored
-		for id, p := range col.points {
-			if wantModel != "" && p.payload["model"] != wantModel {
-				continue
-			}
-			all = append(all, scored{id, cosine(q, p.vector), p})
-		}
-		sort.Slice(all, func(i, j int) bool { return all[i].score > all[j].score })
-		if len(all) > limit {
-			all = all[:limit]
-		}
-		out := make([]map[string]any, 0, len(all))
-		for _, s := range all {
-			out = append(out, map[string]any{"id": s.id, "version": 1, "score": s.score, "payload": s.p.payload})
-		}
-		reply(w, 200, map[string]any{"points": out})
+		createIndex(w, col, body)
+	case rest == keyPoints && r.Method == http.MethodPut:
+		upsertPoints(w, col, body)
+	case rest == keyPoints+"/query" && r.Method == http.MethodPost:
+		queryPoints(w, col, body)
 	default:
-		reply(w, 404, "unsupported in fake: "+r.Method+" "+r.URL.Path)
+		reply(w, http.StatusNotFound, "unsupported in fake: "+r.Method+" "+r.URL.Path)
 	}
+}
+
+func (f *Fake) getCollection(w http.ResponseWriter, name string, col *collection) {
+	if col == nil {
+		reply(w, http.StatusNotFound, "Not found: Collection `"+name+"` doesn't exist!")
+		return
+	}
+	reply(w, http.StatusOK, map[string]any{"config": map[string]any{"params": map[string]any{
+		keyVectors: map[string]any{"size": col.size, "distance": "Cosine"}}}})
+}
+
+func (f *Fake) createCollection(w http.ResponseWriter, name string, body map[string]any) {
+	v, _ := body[keyVectors].(map[string]any)
+	size, _ := v["size"].(float64)
+	if size <= 0 || v["distance"] != "Cosine" {
+		reply(w, http.StatusBadRequest, "bad vectors config")
+		return
+	}
+	f.collections[name] = &collection{size: int(size), points: map[string]point{}}
+	reply(w, http.StatusOK, true)
+}
+
+func createIndex(w http.ResponseWriter, col *collection, body map[string]any) {
+	if col == nil {
+		reply(w, http.StatusNotFound, "collection missing")
+		return
+	}
+	if body["field_name"] != keyModel || body["field_schema"] != "keyword" {
+		reply(w, http.StatusBadRequest, "unexpected index request")
+		return
+	}
+	reply(w, http.StatusOK, map[string]any{keyOpID: 1, keyStatus: statusDone})
+}
+
+func upsertPoints(w http.ResponseWriter, col *collection, body map[string]any) {
+	if col == nil {
+		reply(w, http.StatusNotFound, "collection missing")
+		return
+	}
+	pts, _ := body[keyPoints].([]any)
+	for _, p := range pts {
+		pm, _ := p.(map[string]any)
+		id, _ := pm["id"].(string)
+		vec, ok := toVector(pm["vector"])
+		if id == "" || !ok || len(vec) != col.size {
+			reply(w, http.StatusBadRequest, "bad point: id empty or wrong vector size")
+			return
+		}
+		payload, _ := pm[keyPayload].(map[string]any)
+		col.points[id] = point{vector: vec, payload: payload}
+	}
+	reply(w, http.StatusOK, map[string]any{keyOpID: opUpsert, keyStatus: statusDone})
+}
+
+func queryPoints(w http.ResponseWriter, col *collection, body map[string]any) {
+	if col == nil {
+		reply(w, http.StatusNotFound, "collection missing")
+		return
+	}
+	q, ok := toVector(body["query"])
+	if !ok || len(q) != col.size {
+		reply(w, http.StatusBadRequest, "query must be a vector of the collection's size")
+		return
+	}
+	limit, _ := body["limit"].(float64)
+	hits := search(col, q, modelFilter(body), int(limit))
+	out := make([]map[string]any, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, map[string]any{"id": h.id, "version": 1, "score": h.score, keyPayload: h.p.payload})
+	}
+	reply(w, http.StatusOK, map[string]any{keyPoints: out})
+}
+
+// modelFilter extracts the value of the `model` match condition ("" = no filter).
+func modelFilter(body map[string]any) string {
+	fl, _ := body["filter"].(map[string]any)
+	must, _ := fl["must"].([]any)
+	for _, c := range must {
+		cm, _ := c.(map[string]any)
+		if cm["key"] != keyModel {
+			continue
+		}
+		match, _ := cm["match"].(map[string]any)
+		if v, ok := match["value"].(string); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+type scored struct {
+	id    string
+	score float64
+	p     point
+}
+
+func search(col *collection, q []float32, wantModel string, limit int) []scored {
+	var all []scored
+	for id, p := range col.points {
+		if wantModel != "" && p.payload[keyModel] != wantModel {
+			continue
+		}
+		all = append(all, scored{id, cosine(q, p.vector), p})
+	}
+	slices.SortFunc(all, func(a, b scored) int {
+		switch {
+		case a.score > b.score:
+			return -1
+		case a.score < b.score:
+			return 1
+		default:
+			return 0
+		}
+	})
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	return all
+}
+
+// toVector converts a decoded JSON array of numbers into a float32 vector.
+func toVector(v any) ([]float32, bool) {
+	raw, ok := v.([]any)
+	if !ok {
+		return nil, false
+	}
+	vec := make([]float32, len(raw))
+	for i, x := range raw {
+		f, isNum := x.(float64)
+		if !isNum {
+			return nil, false
+		}
+		vec[i] = float32(f)
+	}
+	return vec, true
 }
 
 func cosine(a, b []float32) float64 {

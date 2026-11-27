@@ -97,6 +97,11 @@ type Error struct {
 	Err     error // optional cause; never shown to clients
 }
 
+// NewError builds an Error.
+func NewError(kind Kind, code, message string) *Error {
+	return &Error{Kind: kind, Code: code, Message: message}
+}
+
 func (e *Error) Error() string {
 	if e.Err != nil {
 		return fmt.Sprintf("%s: %s: %v", e.Code, e.Message, e.Err)
@@ -106,24 +111,19 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Err }
 
-// Is makes errors.Is(err, domain.ErrNotFound) match any Error of the same Kind and Code-less sentinel.
+// Is lets [errors.Is] match an Error against a sentinel such as ErrNotFound: same Kind, sentinel without Code.
 func (e *Error) Is(target error) bool {
 	t, ok := target.(*Error)
 	return ok && t.Code == "" && t.Kind == e.Kind
 }
 
-// Kind sentinels for errors.Is.
+// Kind sentinels for [errors.Is].
 var (
 	ErrNotFound     = &Error{Kind: KindNotFound}
 	ErrConflict     = &Error{Kind: KindConflict}
 	ErrInvalid      = &Error{Kind: KindInvalid}
 	ErrUnauthorized = &Error{Kind: KindUnauthorized}
 )
-
-// NewError builds an Error.
-func NewError(kind Kind, code, message string) *Error {
-	return &Error{Kind: kind, Code: code, Message: message}
-}
 
 // Wrap attaches a cause to a copy of e.
 func (e *Error) Wrap(err error) *Error {

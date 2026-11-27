@@ -40,6 +40,7 @@ func runEnv(t *testing.T, env map[string]string, args ...string) (string, error)
 }
 
 func TestVersionNeedsNoConfiguration(t *testing.T) {
+	t.Parallel()
 	out, err := run(t, "version")
 	if err != nil || strings.TrimSpace(out) != "1.2.3" {
 		t.Fatalf("%q %v", out, err)
@@ -47,6 +48,7 @@ func TestVersionNeedsNoConfiguration(t *testing.T) {
 }
 
 func TestHelpListsTheCommands(t *testing.T) {
+	t.Parallel()
 	out, err := run(t, "--help")
 	if err != nil {
 		t.Fatal(err)
@@ -59,6 +61,7 @@ func TestHelpListsTheCommands(t *testing.T) {
 }
 
 func TestCommandsReportAllMissingSettings(t *testing.T) {
+	t.Parallel()
 	_, err := run(t, "serve")
 	if err == nil {
 		t.Fatal("serve without configuration must fail")
@@ -73,16 +76,35 @@ func TestCommandsReportAllMissingSettings(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "auth.jwt_secret") {
 		t.Fatalf("worker must not require auth settings: %v", err)
 	}
-	if _, err = run(t, "user", "create", "--email", "a@b.c"); err == nil || !strings.Contains(err.Error(), "postgres.url") || strings.Contains(err.Error(), "s3.endpoint") {
+	if _, err = run(
+		t,
+		"user",
+		"create",
+		"--email",
+		"a@b.c",
+	); err == nil || !strings.Contains(err.Error(), "postgres.url") ||
+		strings.Contains(err.Error(), "s3.endpoint") {
 		t.Fatalf("user create only needs the database and the auth settings: %v", err)
 	}
 }
 
+//nolint:paralleltest // runEnv sets environment variables with t.Setenv
 func TestFlagsAndFilesAreValidated(t *testing.T) {
-	if _, err := runEnv(t, map[string]string{"LOG_LEVEL": "loud"}, "worker"); err == nil || !strings.Contains(err.Error(), "invalid level") {
+	if _, err := runEnv(
+		t,
+		map[string]string{"LOG_LEVEL": "loud"},
+		"worker",
+	); err == nil ||
+		!strings.Contains(err.Error(), "invalid level") {
 		t.Fatalf("a bad LOG_LEVEL must be rejected: %v", err)
 	}
-	if _, err := run(t, "--config", "/does/not/exist.yaml", "worker"); err == nil || !strings.Contains(err.Error(), "exist.yaml") {
+	if _, err := run(
+		t,
+		"--config",
+		"/does/not/exist.yaml",
+		"worker",
+	); err == nil ||
+		!strings.Contains(err.Error(), "exist.yaml") {
 		t.Fatalf("a missing config file must be reported: %v", err)
 	}
 	if _, err := run(t, "user", "create"); err == nil || !strings.Contains(err.Error(), "email") {

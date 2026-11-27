@@ -1,4 +1,4 @@
-// Package storage wraps the S3 access (MinIO client; works with AWS S3 and MinIO).
+// Package s3 wraps the S3 access (MinIO client; works with AWS S3 and MinIO).
 package s3
 
 import (
@@ -87,7 +87,7 @@ func (s *Store) EnsureBucket(ctx context.Context) error {
 	if ok {
 		return nil
 	}
-	if err := s.internal.MakeBucket(ctx, s.bucket, minio.MakeBucketOptions{}); err != nil {
+	if err = s.internal.MakeBucket(ctx, s.bucket, minio.MakeBucketOptions{}); err != nil {
 		return fmt.Errorf("s3: creating bucket %q: %w", s.bucket, err)
 	}
 	return nil

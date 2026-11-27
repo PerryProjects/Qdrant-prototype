@@ -27,11 +27,24 @@ func imageToModel(i domain.Image) model.Image {
 }
 
 func userToDomain(m *model.User) domain.User {
-	return domain.User{ID: m.ID, Email: m.Email, PasswordHash: m.PasswordHash, Role: domain.Role(m.Role), CreatedAt: m.CreatedAt, DisabledAt: m.DisabledAt}
+	return domain.User{
+		ID:           m.ID,
+		Email:        m.Email,
+		PasswordHash: m.PasswordHash,
+		Role:         domain.Role(m.Role),
+		CreatedAt:    m.CreatedAt,
+		DisabledAt:   m.DisabledAt,
+	}
 }
 
 func userToModel(u domain.User) model.User {
-	return model.User{ID: u.ID, Email: u.Email, PasswordHash: u.PasswordHash, Role: string(u.Role), DisabledAt: u.DisabledAt}
+	return model.User{
+		ID:           u.ID,
+		Email:        u.Email,
+		PasswordHash: u.PasswordHash,
+		Role:         string(u.Role),
+		DisabledAt:   u.DisabledAt,
+	}
 }
 
 func tokenToDomain(m *model.RefreshToken) domain.RefreshToken {

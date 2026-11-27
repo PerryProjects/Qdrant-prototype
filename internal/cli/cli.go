@@ -10,11 +10,12 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/spf13/cobra"
+	"go.uber.org/zap"
+
 	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
-	"github.com/spf13/cobra"
-	"go.uber.org/zap"
 )
 
 // runtime is what the commands share after the root command resolved configuration and logging.
@@ -77,7 +78,8 @@ func NewRoot(version string) *cobra.Command {
 			}
 		},
 	}
-	root.PersistentFlags().StringVar(&c.configFile, "config", "", "config file (yaml, json or toml); environment variables take precedence")
+	root.PersistentFlags().
+		StringVar(&c.configFile, "config", "", "config file (yaml, json or toml); environment variables take precedence")
 	root.AddCommand(c.serveCmd(), c.workerCmd(), c.importCmd(), c.userCmd(), c.versionCmd())
 	return root
 }

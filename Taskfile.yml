@@ -4,10 +4,14 @@ version: "3"
 vars:
   # Atlas needs a throw-away "dev" database to compute diffs. The default starts one in Docker; override
   # with any empty Postgres database: DEV_URL='postgres://u:p@host/atlas_dev?sslmode=disable&search_path=public' task db:diff -- add_x
-  # (settings such as DEV_URL, ATLAS, SWAGGER, POSTGRES_URL and GEN_DSN are read from the environment)
+  # (settings such as DEV_URL, ATLAS, SWAG, GOLANGCI, POSTGRES_URL and GEN_DSN are read from the environment)
   DEV_URL: '{{.DEV_URL | default "docker://postgres/17/dev?search_path=public"}}'
   ATLAS: '{{.ATLAS | default "atlas"}}'
-  SWAGGER: '{{.SWAGGER | default "swagger"}}'
+  SWAG: '{{.SWAG | default "swag"}}'
+  # Built from source with the project's Go (see lint:go) on purpose: a golangci-lint built with an older Go
+  # refuses to load a module that targets Go 1.27 ("the Go language version used to build golangci-lint is
+  # lower than the targeted Go version").
+  GOLANGCI: '{{.GOLANGCI | default "go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0"}}'
   SPEC: internal/transport/rest/openapi/swagger.json
 
 tasks:
@@ -55,17 +59,23 @@ tasks:
     cmds: [cargo test]
 
   lint:
-    desc: gofmt, go vet, clippy and the frontend type check
+    desc: golangci-lint (Go), clippy (Rust) and the frontend type check
     cmds:
-      - 'test -z "$(gofmt -l cmd internal web)" || (gofmt -l cmd internal web; echo "gofmt needed"; exit 1)'
-      - go vet ./...
+      - task: lint:go
       - cd embedder && cargo clippy --all-targets -- -D warnings
       - cd web && npm run typecheck
 
-  staticcheck:
-    desc: Static analysis (unused code, deprecated APIs, likely bugs)
+  lint:go:
+    desc: golangci-lint with the maratori config (.golangci.yml; includes vet, staticcheck, gosec) and the format check
+    vars:
+      # `go run pkg@version` would pick the Go version of golangci-lint's own go.mod, not ours.
+      PROJECT_GO:
+        sh: go env GOVERSION
+    env:
+      GOTOOLCHAIN: "{{.PROJECT_GO}}"
     cmds:
-      - go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+      - "{{.GOLANGCI}} run ./..."
+      - "{{.GOLANGCI}} fmt --diff"
 
   # ---- code generation ------------------------------------------------------------------------
   gen:
@@ -114,23 +124,23 @@ tasks:
     cmds:
       - "{{.ATLAS}} migrate validate --dir file://db/migrations"
 
-  # ---- API docs (go-swagger) --------------------------------------------------------------------
+  # ---- API docs (swaggo/swag) ---------------------------------------------------------------------
   docs:
-    desc: Generate the OpenAPI 2.0 spec from the handler annotations
+    desc: Generate the OpenAPI 2.0 spec from the annotations at the handlers (swag)
     cmds:
-      - "{{.SWAGGER}} generate spec -w internal/transport/rest -o {{.SPEC}} -m"
-      - "{{.SWAGGER}} validate {{.SPEC}}"
+      - "{{.SWAG}} fmt -d internal/transport/rest"
+      - "{{.SWAG}} init -g openapi.go -d internal/transport/rest -o internal/transport/rest/openapi --outputTypes json"
 
   docs:check:
     desc: Fail when the committed spec is stale (use in CI)
     cmds:
-      - "{{.SWAGGER}} generate spec -w internal/transport/rest -o /tmp/imgsearch-swagger.json -m"
-      - 'diff -u {{.SPEC}} /tmp/imgsearch-swagger.json || (echo "spec is stale, run: task docs"; exit 1)'
+      - "{{.SWAG}} init -g openapi.go -d internal/transport/rest -o /tmp/imgsearch-openapi --outputTypes json"
+      - 'diff -u {{.SPEC}} /tmp/imgsearch-openapi/swagger.json || (echo "spec is stale, run: task docs"; exit 1)'
 
-  docs:serve:
-    desc: Browse the API documentation locally
+  docs:validate:
+    desc: Validate the spec against Swagger 2.0 (uses go-swagger purely as a validator)
     cmds:
-      - "{{.SWAGGER}} serve --flavor=swagger {{.SPEC}}"
+      - go run github.com/go-swagger/go-swagger/cmd/swagger@v0.36.8 validate {{.SPEC}}
 
   # ---- docker -----------------------------------------------------------------------------------
   model:download:

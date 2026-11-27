@@ -10,11 +10,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/perryprojects/qdrant-prototype/internal/domain"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres/query"
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres/query"
+)
+
+const (
+	maxErrorLen = 1000 // stored failure messages are truncated to this many bytes
+	maxPageSize = 100
 )
 
 // ImageRepo stores images and their indexing state.
@@ -29,7 +35,8 @@ func (r *ImageRepo) Insert(ctx context.Context, im domain.Image) error {
 	m := imageToModel(im)
 	if err := r.q.Image.WithContext(ctx).Create(&m); err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
-			return domain.NewError(domain.KindConflict, "image_exists", "an image with this key already exists").Wrap(err)
+			return domain.NewError(domain.KindConflict, "image_exists", "an image with this key already exists").
+				Wrap(err)
 		}
 		return fmt.Errorf("postgres: insert image: %w", err)
 	}
@@ -41,8 +48,10 @@ func (r *ImageRepo) UpsertByKey(ctx context.Context, im domain.Image) (domain.Im
 	m := imageToModel(im)
 	err := r.q.Image.WithContext(ctx).Clauses(
 		clause.OnConflict{
-			Columns:   []clause.Column{{Name: "s3_key"}},
-			DoUpdates: clause.AssignmentColumns([]string{"s3_key"}), // s3_key = EXCLUDED.s3_key: a no-op that makes RETURNING work
+			Columns: []clause.Column{{Name: "s3_key"}},
+			DoUpdates: clause.AssignmentColumns(
+				[]string{"s3_key"},
+			), // s3_key = EXCLUDED.s3_key: a no-op that makes RETURNING work
 		},
 		clause.Returning{},
 	).Create(&m)
@@ -94,7 +103,7 @@ func (r *ImageRepo) MarkIndexed(ctx context.Context, ids []uuid.UUID, model stri
 }
 
 func (r *ImageRepo) MarkFailed(ctx context.Context, id uuid.UUID, msg string) error {
-	if len(msg) > 1000 {
+	if len(msg) > maxErrorLen {
 		msg = msg[:1000]
 	}
 	_, err := r.q.Image.WithContext(ctx).Where(r.q.Image.ID.Eq(id)).
@@ -112,7 +121,9 @@ type cursor struct {
 }
 
 func encodeCursor(c cursor) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(c.createdAt.UTC().Format(time.RFC3339Nano) + "|" + c.id.String()))
+	return base64.RawURLEncoding.EncodeToString(
+		[]byte(c.createdAt.UTC().Format(time.RFC3339Nano) + "|" + c.id.String()),
+	)
 }
 
 var errBadCursor = domain.NewError(domain.KindInvalid, "invalid_cursor", "the pagination cursor is invalid")
@@ -136,10 +147,13 @@ func decodeCursor(s string) (cursor, error) {
 
 // List returns images newest first. after is the opaque cursor from a previous call ("" for the first
 // page); next is empty on the last page.
-func (r *ImageRepo) List(ctx context.Context, limit int, after string) (items []domain.Image, next string, err error) {
-	limit = min(max(limit, 1), 100)
+func (r *ImageRepo) List(ctx context.Context, limit int, after string) ([]domain.Image, string, error) {
+	limit = min(max(limit, 1), maxPageSize)
 	i := r.q.Image
-	q := i.WithContext(ctx).Order(i.CreatedAt.Desc(), i.ID.Desc()).Limit(limit + 1) // one extra row tells whether there is a next page
+	q := i.WithContext(ctx).
+		Order(i.CreatedAt.Desc(), i.ID.Desc()).
+		Limit(limit + 1)
+		// one extra row tells whether there is a next page
 	if after != "" {
 		c, err := decodeCursor(after)
 		if err != nil {
@@ -151,11 +165,12 @@ func (r *ImageRepo) List(ctx context.Context, limit int, after string) (items []
 	if err != nil {
 		return nil, "", fmt.Errorf("postgres: list images: %w", err)
 	}
+	var next string
 	if len(ms) > limit {
 		ms = ms[:limit]
 		next = encodeCursor(cursor{createdAt: ms[limit-1].CreatedAt, id: ms[limit-1].ID})
 	}
-	items = make([]domain.Image, len(ms))
+	items := make([]domain.Image, len(ms))
 	for k, m := range ms {
 		items[k] = imageToDomain(m)
 	}

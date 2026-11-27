@@ -7,12 +7,17 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 )
+
+// defaultAccessTTL is the lifetime of an access token; refresh tokens bridge the gap.
+const defaultAccessTTL = 15 * time.Minute
 
 // Claims are the access-token claims: the registered ones (sub = user ID) plus the role.
 type Claims struct {
 	jwt.RegisteredClaims
+
 	Role domain.Role `json:"role"`
 }
 
@@ -54,7 +59,7 @@ func NewIssuer(secret []byte, opts ...IssuerOption) (*Issuer, error) {
 	if len(secret) < minSecretLen {
 		return nil, fmt.Errorf("auth: JWT secret must be at least %d bytes", minSecretLen)
 	}
-	i := &Issuer{secret: secret, issuer: "imgsearch", audience: "imgsearch-web", ttl: 15 * time.Minute, now: time.Now}
+	i := &Issuer{secret: secret, issuer: "imgsearch", audience: "imgsearch-web", ttl: defaultAccessTTL, now: time.Now}
 	for _, o := range opts {
 		o(i)
 	}
@@ -74,22 +79,20 @@ func NewIssuer(secret []byte, opts ...IssuerOption) (*Issuer, error) {
 func (i *Issuer) AccessTTL() time.Duration { return i.ttl }
 
 // Issue creates a signed access token for the user.
-func (i *Issuer) Issue(u domain.User) (token string, expiresAt time.Time, err error) {
+func (i *Issuer) Issue(u domain.User) (string, time.Time, error) {
 	now := i.now()
-	expiresAt = now.Add(i.ttl)
+	expiresAt := now.Add(i.ttl)
 	claims := Claims{
-		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    i.issuer,
-			Subject:   u.ID.String(),
-			Audience:  jwt.ClaimStrings{i.audience},
-			IssuedAt:  jwt.NewNumericDate(now),
-			NotBefore: jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(expiresAt),
-			ID:        uuid.NewString(),
-		},
-		Role: u.Role,
+		Issuer:    i.issuer,
+		Subject:   u.ID.String(),
+		Audience:  jwt.ClaimStrings{i.audience},
+		IssuedAt:  jwt.NewNumericDate(now),
+		NotBefore: jwt.NewNumericDate(now),
+		ExpiresAt: jwt.NewNumericDate(expiresAt),
+		ID:        uuid.NewString(),
+		Role:      u.Role,
 	}
-	token, err = jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(i.secret)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(i.secret)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("auth: signing token: %w", err)
 	}
@@ -115,7 +118,7 @@ func (i *Issuer) Parse(token string) (*Claims, error) {
 	if !t.Valid || !claims.Role.Valid() {
 		return nil, errInvalid
 	}
-	if _, err := claims.UserID(); err != nil {
+	if _, err = claims.UserID(); err != nil {
 		return nil, errInvalid.Wrap(err)
 	}
 	return &claims, nil

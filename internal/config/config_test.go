@@ -24,6 +24,7 @@ func clearEnv(t *testing.T) {
 }
 
 func TestDefaults(t *testing.T) {
+	t.Parallel()
 	clearEnv(t)
 	c, err := config.Load()
 	if err != nil {
@@ -49,8 +50,12 @@ func TestEnvironmentOverridesNestedKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.HTTP.Addr != ":9090" || c.S3.PublicEndpoint != "localhost:9000" || c.Worker.BatchWait != 250*time.Millisecond ||
-		c.Worker.BatchSize != 32 || c.Auth.CookieSecure || c.Postgres.URL != "postgres://x" {
+	if c.HTTP.Addr != ":9090" ||
+		c.S3.PublicEndpoint != "localhost:9000" ||
+		c.Worker.BatchWait != 250*time.Millisecond ||
+		c.Worker.BatchSize != 32 ||
+		c.Auth.CookieSecure ||
+		c.Postgres.URL != "postgres://x" {
 		t.Fatalf("env not applied: %+v", c)
 	}
 	if got := c.HTTP.TrustedProxies; len(got) != 2 || got[0] != "10.0.0.0/8" || got[1] != "192.168.0.0/16" {
@@ -61,7 +66,11 @@ func TestEnvironmentOverridesNestedKeys(t *testing.T) {
 func TestEnvironmentBeatsFileBeatsDefaults(t *testing.T) {
 	clearEnv(t)
 	file := filepath.Join(t.TempDir(), "c.yaml")
-	if err := os.WriteFile(file, []byte("log:\n  level: debug\nhttp:\n  addr: ':7000'\nqdrant:\n  collection: from-file\n"), 0o600); err != nil {
+	if err := os.WriteFile(
+		file,
+		[]byte("log:\n  level: debug\nhttp:\n  addr: ':7000'\nqdrant:\n  collection: from-file\n"),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HTTP_ADDR", ":7001")
@@ -69,8 +78,15 @@ func TestEnvironmentBeatsFileBeatsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Log.Level != "debug" || c.HTTP.Addr != ":7001" || c.Qdrant.Collection != "from-file" || c.Log.Format != "json" {
-		t.Fatalf("precedence wrong: level=%s addr=%s collection=%s format=%s", c.Log.Level, c.HTTP.Addr, c.Qdrant.Collection, c.Log.Format)
+	if c.Log.Level != "debug" || c.HTTP.Addr != ":7001" || c.Qdrant.Collection != "from-file" ||
+		c.Log.Format != "json" {
+		t.Fatalf(
+			"precedence wrong: level=%s addr=%s collection=%s format=%s",
+			c.Log.Level,
+			c.HTTP.Addr,
+			c.Qdrant.Collection,
+			c.Log.Format,
+		)
 	}
 }
 
@@ -107,23 +123,23 @@ func TestValidateReportsEverythingNeeded(t *testing.T) {
 	t.Setenv("POSTGRES_URL", "postgres://x")
 	t.Setenv("RABBITMQ_URL", "amqp://x")
 	c, _ = config.Load()
-	if err := c.Validate(config.NeedPostgres | config.NeedRabbitMQ); err != nil {
+	if err = c.Validate(config.NeedPostgres | config.NeedRabbitMQ); err != nil {
 		t.Fatalf("worker-only needs: %v", err)
 	}
 	t.Setenv("AUTH_JWT_SECRET", "short")
 	c, _ = config.Load()
-	if err := c.Validate(config.NeedAuth); err == nil || !strings.Contains(err.Error(), "32 bytes") {
+	if err = c.Validate(config.NeedAuth); err == nil || !strings.Contains(err.Error(), "32 bytes") {
 		t.Fatalf("short secret must be rejected: %v", err)
 	}
 	t.Setenv("AUTH_JWT_SECRET", strings.Repeat("k", 32))
 	t.Setenv("AUTH_BOOTSTRAP_EMAIL", "a@b.c")
 	c, _ = config.Load()
-	if err := c.Validate(config.NeedAuth); err == nil || !strings.Contains(err.Error(), "both or neither") {
+	if err = c.Validate(config.NeedAuth); err == nil || !strings.Contains(err.Error(), "both or neither") {
 		t.Fatalf("half-configured bootstrap must be rejected: %v", err)
 	}
 	t.Setenv("HTTP_SHUTDOWN_DELAY", "-1s")
 	c, _ = config.Load()
-	if err := c.Validate(config.NeedHTTP); err == nil || !strings.Contains(err.Error(), "shutdown_delay") {
+	if err = c.Validate(config.NeedHTTP); err == nil || !strings.Contains(err.Error(), "shutdown_delay") {
 		t.Fatalf("a negative shutdown delay must be rejected: %v", err)
 	}
 }

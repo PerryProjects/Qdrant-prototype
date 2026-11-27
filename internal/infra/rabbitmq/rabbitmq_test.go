@@ -1,3 +1,4 @@
+//nolint:paralleltest // integration tests share the broker's queues and cannot run in parallel
 package rabbitmq_test
 
 import (
@@ -34,7 +35,7 @@ func setup(t *testing.T) (string, *amqp.Channel) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{rabbitmq.WorkQueue, rabbitmq.RetryQueue, rabbitmq.DeadQueue} {
-		if _, err := ch.QueueDelete(q, false, false, false); err != nil {
+		if _, err = ch.QueueDelete(q, false, false, false); err != nil {
 			t.Fatal(err)
 		}
 		ch, _ = conn.Channel() // a failed delete closes the channel
@@ -45,7 +46,17 @@ func setup(t *testing.T) (string, *amqp.Channel) {
 
 // run starts a consumer and returns a stop function.
 func run(t *testing.T, url string, h rabbitmq.BatchHandler) func() {
-	return runOpt(t, url, []rabbitmq.ConsumeOption{rabbitmq.WithBatchSize(1), rabbitmq.WithBatchWait(time.Millisecond), rabbitmq.WithConcurrency(2), rabbitmq.WithRetryDelay(retryDelay)}, h)
+	return runOpt(
+		t,
+		url,
+		[]rabbitmq.ConsumeOption{
+			rabbitmq.WithBatchSize(1),
+			rabbitmq.WithBatchWait(time.Millisecond),
+			rabbitmq.WithConcurrency(2),
+			rabbitmq.WithRetryDelay(retryDelay),
+		},
+		h,
+	)
 }
 
 func runOpt(t *testing.T, url string, opt []rabbitmq.ConsumeOption, h rabbitmq.BatchHandler) func() {
@@ -102,7 +113,7 @@ func TestDoneRetryAndAttemptCounting(t *testing.T) {
 	})
 	defer stop()
 
-	if err := pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "img-1", Force: true}); err != nil {
+	if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "img-1", Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "3 deliveries", func() bool { return calls.Load() == 3 })
@@ -120,22 +131,22 @@ func TestDeadLetter(t *testing.T) {
 	}
 	defer pub.Close()
 	var calls atomic.Int32
-	stop := run(t, url, func(_ context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
+	stop := run(t, url, func(_ context.Context, _ []rabbitmq.Item) []rabbitmq.Outcome {
 		calls.Add(1)
 		return []rabbitmq.Outcome{rabbitmq.Dead}
 	})
 	defer stop()
-	if err := pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "img-dead"}); err != nil {
+	if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "img-dead"}); err != nil {
 		t.Fatal(err)
 	}
 	// A malformed message must not poison the queue either.
-	if err := ch.PublishWithContext(context.Background(), "", rabbitmq.WorkQueue, false, false,
+	if err = ch.PublishWithContext(context.Background(), "", rabbitmq.WorkQueue, false, false,
 		amqp.Publishing{DeliveryMode: amqp.Persistent, Body: []byte("not json")}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "two dead letters", func() bool {
-		q, err := queueState(ch, rabbitmq.DeadQueue)
-		return err == nil && q.Messages == 2
+		q, qerr := queueState(ch, rabbitmq.DeadQueue)
+		return qerr == nil && q.Messages == 2
 	})
 	if calls.Load() != 1 {
 		t.Fatalf("handler called %d times, want 1 (malformed message must bypass it)", calls.Load())
@@ -152,8 +163,8 @@ func TestEnqueueBeforeConsumerAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pub.Close()
-	for i := 0; i < 5; i++ {
-		if err := pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "pre"}); err != nil {
+	for range 5 {
+		if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "pre"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -174,8 +185,8 @@ func TestBatchesAreFormedAndOutcomesAppliedPerItem(t *testing.T) {
 	}
 	defer pub.Close()
 	// Queue 10 jobs BEFORE the consumer starts, so batches fill up without waiting.
-	for i := 0; i < 10; i++ {
-		if err := pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: fmt.Sprintf("img-%d", i)}); err != nil {
+	for i := range 10 {
+		if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: fmt.Sprintf("img-%d", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -183,7 +194,15 @@ func TestBatchesAreFormedAndOutcomesAppliedPerItem(t *testing.T) {
 	var mu sync.Mutex
 	var sizes []int
 	seenDone := map[string]bool{}
-	stop := runOpt(t, url, []rabbitmq.ConsumeOption{rabbitmq.WithBatchSize(4), rabbitmq.WithBatchWait(time.Second), rabbitmq.WithConcurrency(1), rabbitmq.WithRetryDelay(retryDelay)},
+	stop := runOpt(
+		t,
+		url,
+		[]rabbitmq.ConsumeOption{
+			rabbitmq.WithBatchSize(4),
+			rabbitmq.WithBatchWait(time.Second),
+			rabbitmq.WithConcurrency(1),
+			rabbitmq.WithRetryDelay(retryDelay),
+		},
 		func(_ context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
 			mu.Lock()
 			defer mu.Unlock()
@@ -201,7 +220,8 @@ func TestBatchesAreFormedAndOutcomesAppliedPerItem(t *testing.T) {
 				}
 			}
 			return out
-		})
+		},
+	)
 	defer stop()
 
 	waitFor(t, "all jobs finished", func() bool {
@@ -215,8 +235,8 @@ func TestBatchesAreFormedAndOutcomesAppliedPerItem(t *testing.T) {
 	if sizes[0] != 4 || sizes[1] != 4 {
 		t.Fatalf("batch sizes %v: the first batches must be full (4)", sizes)
 	}
-	if q, err := queueState(ch, rabbitmq.DeadQueue); err != nil || q.Messages != 1 {
-		t.Fatalf("dead queue: %+v %v, want exactly the img-3 job", q, err)
+	if q, verr := queueState(ch, rabbitmq.DeadQueue); verr != nil || q.Messages != 1 {
+		t.Fatalf("dead queue: %+v %v, want exactly the img-3 job", q, verr)
 	}
 	if q, _ := queueState(ch, rabbitmq.WorkQueue); q.Messages != 0 {
 		t.Fatalf("work queue still has %d messages", q.Messages)
@@ -231,15 +251,24 @@ func TestPartialBatchIsDispatchedAfterBatchWait(t *testing.T) {
 	}
 	defer pub.Close()
 	got := make(chan int, 4)
-	stop := runOpt(t, url, []rabbitmq.ConsumeOption{rabbitmq.WithBatchSize(8), rabbitmq.WithBatchWait(150 * time.Millisecond), rabbitmq.WithConcurrency(1), rabbitmq.WithRetryDelay(retryDelay)},
+	stop := runOpt(
+		t,
+		url,
+		[]rabbitmq.ConsumeOption{
+			rabbitmq.WithBatchSize(8),
+			rabbitmq.WithBatchWait(150 * time.Millisecond),
+			rabbitmq.WithConcurrency(1),
+			rabbitmq.WithRetryDelay(retryDelay),
+		},
 		func(_ context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
 			got <- len(items)
 			return make([]rabbitmq.Outcome, len(items))
-		})
+		},
+	)
 	defer stop()
 	start := time.Now()
-	for i := 0; i < 2; i++ {
-		if err := pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "x"}); err != nil {
+	for range 2 {
+		if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "x"}); err != nil {
 			t.Fatal(err)
 		}
 	}

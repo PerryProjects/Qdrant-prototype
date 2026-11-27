@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync/atomic"
 	"time"
 
@@ -15,6 +16,20 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/perryprojects/qdrant-prototype/internal/infra/embedding/embedderpb"
+)
+
+const (
+	// Reconnect backoff. The gRPC default grows to 2 minutes, which would outlast the worker's retries
+	// after a short sidecar restart. Calls still fail fast while the connection is down.
+	backoffBase       = time.Second
+	backoffMultiplier = 1.6
+	backoffJitter     = 0.2
+	backoffMax        = 5 * time.Second
+	minConnectTimeout = 5 * time.Second
+
+	defaultCallTimeout = 2 * time.Minute // per embedding call
+	infoTimeout        = 10 * time.Second
+	framingReserve     = 1 << 20 // room for gRPC framing below the sidecar's request size limit
 )
 
 // ErrInvalidInput marks input the sidecar cannot embed (undecodable image, empty text, ...).
@@ -76,38 +91,43 @@ func New(addr string) (*Client, error) {
 		// The default reconnect backoff grows to 2 minutes, which would outlast the worker's retries after
 		// a short sidecar restart. Calls still fail fast while the connection is down.
 		grpc.WithConnectParams(grpc.ConnectParams{
-			Backoff:           backoff.Config{BaseDelay: time.Second, Multiplier: 1.6, Jitter: 0.2, MaxDelay: 5 * time.Second},
-			MinConnectTimeout: 5 * time.Second,
+			Backoff: backoff.Config{
+				BaseDelay:  backoffBase,
+				Multiplier: backoffMultiplier,
+				Jitter:     backoffJitter,
+				MaxDelay:   backoffMax,
+			},
+			MinConnectTimeout: minConnectTimeout,
 		}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("embedding: %w", err)
 	}
-	return &Client{conn: conn, rpc: pb.NewEmbedderClient(conn), timeout: 2 * time.Minute}, nil
+	return &Client{conn: conn, rpc: pb.NewEmbedderClient(conn), timeout: defaultCallTimeout}, nil
 }
 
 func (c *Client) Close() error { return c.conn.Close() }
 
 func (c *Client) Info(ctx context.Context) (Info, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, infoTimeout)
 	defer cancel()
 	r, err := c.rpc.GetInfo(ctx, &pb.InfoRequest{})
 	if err != nil {
 		return Info{}, wrap(err)
 	}
-	if r.Model == "" || r.Dim == 0 {
+	if r.GetModel() == "" || r.GetDim() == 0 {
 		return Info{}, fmt.Errorf("embedding: sidecar returned incomplete info %+v", r)
 	}
-	if r.MaxRequestItems > 0 {
-		c.maxItems.Store(int64(r.MaxRequestItems))
+	if r.GetMaxRequestItems() > 0 {
+		c.maxItems.Store(int64(r.GetMaxRequestItems()))
 	}
-	if r.MaxRequestBytes > 0 {
-		c.maxBytes.Store(int64(r.MaxRequestBytes) - 1<<20) // leave room for framing
+	if r.GetMaxRequestBytes() > 0 {
+		c.maxBytes.Store(toInt64(r.GetMaxRequestBytes()) - framingReserve)
 	}
 	return Info{
-		Model: r.Model, Dim: int(r.Dim), Device: r.Device,
-		MaxImageBatch: int(r.MaxImageBatch), MaxTextBatch: int(r.MaxTextBatch),
-		MaxRequestItems: int(r.MaxRequestItems), MaxRequestBytes: int64(r.MaxRequestBytes),
+		Model: r.GetModel(), Dim: int(r.GetDim()), Device: r.GetDevice(),
+		MaxImageBatch: int(r.GetMaxImageBatch()), MaxTextBatch: int(r.GetMaxTextBatch()),
+		MaxRequestItems: int(r.GetMaxRequestItems()), MaxRequestBytes: toInt64(r.GetMaxRequestBytes()),
 	}, nil
 }
 
@@ -161,7 +181,11 @@ func (c *Client) EmbedImages(ctx context.Context, images [][]byte) (Batch, error
 	})
 }
 
-func (c *Client) chunked(ctx context.Context, sizes []int, call func(ctx context.Context, from, to int) (*pb.EmbedResponse, error)) (Batch, error) {
+func (c *Client) chunked(
+	ctx context.Context,
+	sizes []int,
+	call func(ctx context.Context, from, to int) (*pb.EmbedResponse, error),
+) (Batch, error) {
 	if len(sizes) == 0 {
 		return Batch{}, errors.New("embedding: empty batch")
 	}
@@ -180,29 +204,40 @@ func (c *Client) chunked(ctx context.Context, sizes []int, call func(ctx context
 		if err != nil {
 			return Batch{}, wrap(err)
 		}
-		if len(resp.Results) != r[1]-r[0] {
-			return Batch{}, fmt.Errorf("embedding: sidecar returned %d results for %d items", len(resp.Results), r[1]-r[0])
-		}
-		if out.Model == "" {
-			out.Model, out.Dim = resp.Model, int(resp.Dim)
-		} else if out.Model != resp.Model {
-			return Batch{}, fmt.Errorf("embedding: model changed during a batch (%q -> %q)", out.Model, resp.Model)
-		}
-		for i, res := range resp.Results {
-			switch o := res.Outcome.(type) {
-			case *pb.ItemResult_Embedding:
-				if len(o.Embedding.Values) != int(resp.Dim) || resp.Dim == 0 {
-					return Batch{}, fmt.Errorf("embedding: item %d has %d values for dim %d", r[0]+i, len(o.Embedding.Values), resp.Dim)
-				}
-				out.Items = append(out.Items, Item{Embedding: o.Embedding.Values})
-			case *pb.ItemResult_InvalidInput:
-				out.Items = append(out.Items, Item{Err: fmt.Errorf("%w: %s", ErrInvalidInput, o.InvalidInput)})
-			default:
-				return Batch{}, fmt.Errorf("embedding: item %d has no outcome", r[0]+i)
-			}
+		if err = out.add(resp, r[0], r[1]-r[0]); err != nil {
+			return Batch{}, err
 		}
 	}
 	return out, nil
+}
+
+// add validates one chunk response (count, model, dimension, outcomes) and appends its items.
+// first is the index of the chunk's first item in the whole batch, used in error messages.
+func (b *Batch) add(resp *pb.EmbedResponse, first, count int) error {
+	if len(resp.GetResults()) != count {
+		return fmt.Errorf("embedding: sidecar returned %d results for %d items", len(resp.GetResults()), count)
+	}
+	if b.Model == "" {
+		b.Model, b.Dim = resp.GetModel(), int(resp.GetDim())
+	} else if b.Model != resp.GetModel() {
+		return fmt.Errorf("embedding: model changed during a batch (%q -> %q)", b.Model, resp.GetModel())
+	}
+	for i, res := range resp.GetResults() {
+		switch o := res.GetOutcome().(type) {
+		case *pb.ItemResult_Embedding:
+			if len(o.Embedding.GetValues()) != int(resp.GetDim()) || resp.GetDim() == 0 {
+				return fmt.Errorf(
+					"embedding: item %d has %d values for dim %d", first+i, len(o.Embedding.GetValues()), resp.GetDim(),
+				)
+			}
+			b.Items = append(b.Items, Item{Embedding: o.Embedding.GetValues()})
+		case *pb.ItemResult_InvalidInput:
+			b.Items = append(b.Items, Item{Err: fmt.Errorf("%w: %s", ErrInvalidInput, o.InvalidInput)})
+		default:
+			return fmt.Errorf("embedding: item %d has no outcome", first+i)
+		}
+	}
+	return nil
 }
 
 // splitRanges cuts [0,len(sizes)) into consecutive [from,to) ranges with at most maxItems items and
@@ -230,4 +265,12 @@ func wrap(err error) error {
 		return fmt.Errorf("%w: %s", ErrInvalidInput, st.Message())
 	}
 	return fmt.Errorf("embedding: sidecar returned %s: %s", st.Code(), st.Message())
+}
+
+// toInt64 converts a protobuf uint64 without wrapping around.
+func toInt64(u uint64) int64 {
+	if u > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(u)
 }

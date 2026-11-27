@@ -11,8 +11,15 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
+
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/service"
+)
+
+const (
+	readyTimeout    = 2 * time.Second
+	maxFilenameLen  = 255
+	defaultPageSize = 24
 )
 
 type handlers struct{ *Server }
@@ -22,7 +29,7 @@ func invalid(msg string) error { return domain.NewError(domain.KindInvalid, "inv
 // ---- health ----
 
 func (h *handlers) healthz(c *echo.Context) error {
-	return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
+	return c.JSON(http.StatusOK, map[string]string{keyStatus: "ok"})
 }
 
 func (h *handlers) readyz(c *echo.Context) error {
@@ -30,16 +37,24 @@ func (h *handlers) readyz(c *echo.Context) error {
 		return domain.NewError(domain.KindUnavailable, "shutting_down", "the service is shutting down")
 	}
 	if h.deps.Ready != nil {
-		ctx, cancel := context.WithTimeout(c.Request().Context(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(c.Request().Context(), readyTimeout)
 		defer cancel()
 		if err := h.deps.Ready(ctx); err != nil {
 			h.deps.Log.Warnw("not ready", "err", err)
 			return domain.NewError(domain.KindUnavailable, "not_ready", "the service is not ready")
 		}
 	}
-	return c.JSON(http.StatusOK, map[string]string{"status": "ready"})
+	return c.JSON(http.StatusOK, map[string]string{keyStatus: "ready"})
 }
 
+// openapi godoc
+//
+//	@ID			openapi
+//	@Summary	This API description (OpenAPI 2.0)
+//	@Tags		docs
+//	@Produce	json
+//	@Success	200	{object}	map[string]any
+//	@Router		/openapi.json [get]
 func (h *handlers) openapi(c *echo.Context) error {
 	return c.Blob(http.StatusOK, echo.MIMEApplicationJSON, openAPISpec)
 }
@@ -47,6 +62,7 @@ func (h *handlers) openapi(c *echo.Context) error {
 // ---- auth ----
 
 func (h *handlers) setRefreshCookie(c *echo.Context, token string, expires time.Time) {
+	//nolint:gosec // G124: Secure is configurable on purpose (plain-HTTP local dev); production default is true.
 	c.SetCookie(&http.Cookie{
 		Name: refreshCookie, Value: token, Path: authPath, Expires: expires,
 		HttpOnly: true, Secure: h.cfg.cookieSecure, SameSite: http.SameSiteStrictMode,
@@ -54,12 +70,28 @@ func (h *handlers) setRefreshCookie(c *echo.Context, token string, expires time.
 }
 
 func (h *handlers) clearRefreshCookie(c *echo.Context) {
+	//nolint:gosec // G124: Secure is configurable on purpose (plain-HTTP local dev); production default is true.
 	c.SetCookie(&http.Cookie{
 		Name: refreshCookie, Value: "", Path: authPath, MaxAge: -1,
 		HttpOnly: true, Secure: h.cfg.cookieSecure, SameSite: http.SameSiteStrictMode,
 	})
 }
 
+// login godoc
+//
+//	@ID				login
+//	@Summary		Sign in with e-mail and password
+//	@Description	Returns a short-lived access token and sets the refresh token as an HttpOnly, SameSite=Strict
+//	@Description	cookie (refresh_token, path /api/v1/auth). Rate limited per client IP, shared by all replicas.
+//	@Tags			auth
+//	@Accept			json
+//	@Produce		json
+//	@Param			credentials	body		LoginRequest	true	"E-mail and password"
+//	@Success		200			{object}	SessionResponse
+//	@Failure		400			{object}	ErrorResponse
+//	@Failure		401			{object}	ErrorResponse
+//	@Failure		429			{object}	ErrorResponse
+//	@Router			/auth/login [post]
 func (h *handlers) login(c *echo.Context) error {
 	var req LoginRequest
 	if err := c.Bind(&req); err != nil {
@@ -77,6 +109,18 @@ func (h *handlers) login(c *echo.Context) error {
 	return c.JSON(http.StatusOK, toSessionResponse(sess))
 }
 
+// refresh godoc
+//
+//	@ID				refresh
+//	@Summary		Exchange the refresh cookie for a new access token
+//	@Description	The refresh token rotates: the response sets a new cookie. Presenting an already rotated token
+//	@Description	after a short grace period ends all sessions of the user. Rate limited like login.
+//	@Tags			auth
+//	@Produce		json
+//	@Success		200	{object}	SessionResponse
+//	@Failure		401	{object}	ErrorResponse
+//	@Failure		429	{object}	ErrorResponse
+//	@Router			/auth/refresh [post]
 func (h *handlers) refresh(c *echo.Context) error {
 	ck, err := c.Cookie(refreshCookie)
 	if err != nil || ck.Value == "" {
@@ -96,9 +140,17 @@ func (h *handlers) refresh(c *echo.Context) error {
 	return c.JSON(http.StatusOK, toSessionResponse(sess))
 }
 
+// logout godoc
+//
+//	@ID				logout
+//	@Summary		End the session
+//	@Description	Revokes the refresh token and clears the cookie. Always succeeds.
+//	@Tags			auth
+//	@Success		204
+//	@Router			/auth/logout [post]
 func (h *handlers) logout(c *echo.Context) error {
 	if ck, err := c.Cookie(refreshCookie); err == nil {
-		if err := h.deps.Auth.Logout(c.Request().Context(), ck.Value); err != nil {
+		if err = h.deps.Auth.Logout(c.Request().Context(), ck.Value); err != nil {
 			return err
 		}
 	}
@@ -106,6 +158,16 @@ func (h *handlers) logout(c *echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
+// me godoc
+//
+//	@ID			me
+//	@Summary	The signed-in account
+//	@Tags		auth
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Success	200	{object}	UserInfo
+//	@Failure	401	{object}	ErrorResponse
+//	@Router		/auth/me [get]
 func (h *handlers) me(c *echo.Context) error {
 	claims := currentClaims(c)
 	id, err := claims.UserID()
@@ -121,6 +183,23 @@ func (h *handlers) me(c *echo.Context) error {
 
 // ---- images ----
 
+// upload godoc
+//
+//	@ID				uploadImage
+//	@Summary		Upload an image
+//	@Description	Accepts JPEG, PNG, WebP and GIF up to the configured size; the type is detected from the content.
+//	@Description	The image is indexed asynchronously: poll GET /images/{id} until the status is indexed or failed.
+//	@Tags			images
+//	@Accept			mpfd
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			file	formData	file	true	"The image file"
+//	@Success		202		{object}	UploadResponse
+//	@Failure		400		{object}	ErrorResponse
+//	@Failure		401		{object}	ErrorResponse
+//	@Failure		413		{object}	ErrorResponse
+//	@Failure		415		{object}	ErrorResponse
+//	@Router			/images [post]
 func (h *handlers) upload(c *echo.Context) error {
 	c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, h.cfg.maxUpload+multipartSlack)
 	fh, err := c.FormFile("file")
@@ -145,7 +224,10 @@ func (h *handlers) upload(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusAccepted, UploadResponse{ID: res.ID.String(), Status: string(domain.StatusPending), Queued: res.Queued})
+	return c.JSON(
+		http.StatusAccepted,
+		UploadResponse{ID: res.ID.String(), Status: string(domain.StatusPending), Queued: res.Queued},
+	)
 }
 
 // cleanFilename keeps only the base name, valid UTF-8, no control characters, at most 255 bytes.
@@ -158,7 +240,7 @@ func cleanFilename(name string) string {
 		}
 		return r
 	}, name)
-	if len(name) > 255 {
+	if len(name) > maxFilenameLen {
 		name = name[:255]
 		name = strings.ToValidUTF8(name, "")
 	}
@@ -168,8 +250,21 @@ func cleanFilename(name string) string {
 	return name
 }
 
+// listImages godoc
+//
+//	@ID			listImages
+//	@Summary	List images, newest first
+//	@Tags		images
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		limit	query		int		false	"Page size"	minimum(1)	maximum(100)	default(24)
+//	@Param		cursor	query		string	false	"Cursor of the next page from the previous response"
+//	@Success	200		{object}	ImageList
+//	@Failure	400		{object}	ErrorResponse
+//	@Failure	401		{object}	ErrorResponse
+//	@Router		/images [get]
 func (h *handlers) listImages(c *echo.Context) error {
-	limit, err := echo.QueryParamOr[int](c, "limit", 24)
+	limit, err := echo.QueryParamOr[int](c, "limit", defaultPageSize)
 	if err != nil || limit < 1 || limit > 100 {
 		return invalid("limit must be between 1 and 100")
 	}
@@ -184,6 +279,19 @@ func (h *handlers) listImages(c *echo.Context) error {
 	return c.JSON(http.StatusOK, out)
 }
 
+// getImage godoc
+//
+//	@ID			getImage
+//	@Summary	Get one image with its indexing state and a download URL
+//	@Tags		images
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		id	path		string	true	"Image ID (UUID)"
+//	@Success	200	{object}	Image
+//	@Failure	400	{object}	ErrorResponse
+//	@Failure	401	{object}	ErrorResponse
+//	@Failure	404	{object}	ErrorResponse
+//	@Router		/images/{id} [get]
 func (h *handlers) getImage(c *echo.Context) error {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
@@ -198,8 +306,22 @@ func (h *handlers) getImage(c *echo.Context) error {
 
 // ---- search ----
 
+// search godoc
+//
+//	@ID			search
+//	@Summary	Find images that match a text (German or English)
+//	@Tags		search
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		q		query		string	true	"The search text, e.g. ein Hund am Strand"	maxlength(500)
+//	@Param		limit	query		int		false	"Maximum number of results"					minimum(1)	maximum(50)	default(24)
+//	@Success	200		{object}	SearchResponse
+//	@Failure	400		{object}	ErrorResponse
+//	@Failure	401		{object}	ErrorResponse
+//	@Failure	503		{object}	ErrorResponse
+//	@Router		/search [get]
 func (h *handlers) search(c *echo.Context) error {
-	limit, err := echo.QueryParamOr[int](c, "limit", 24)
+	limit, err := echo.QueryParamOr[int](c, "limit", defaultPageSize)
 	if err != nil || limit < 1 || limit > service.MaxHits {
 		return invalid("limit must be between 1 and 50")
 	}
@@ -212,14 +334,48 @@ func (h *handlers) search(c *echo.Context) error {
 
 // ---- admin ----
 
+// stats godoc
+//
+//	@ID			adminStats
+//	@Summary	Number of images per indexing state (admin only)
+//	@Tags		admin
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Success	200	{object}	StatsResponse
+//	@Failure	401	{object}	ErrorResponse
+//	@Failure	403	{object}	ErrorResponse
+//	@Router		/admin/stats [get]
 func (h *handlers) stats(c *echo.Context) error {
 	st, err := h.deps.Admin.Stats(c.Request().Context())
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, StatsResponse{Pending: st[domain.StatusPending], Indexed: st[domain.StatusIndexed], Failed: st[domain.StatusFailed]})
+	return c.JSON(
+		http.StatusOK,
+		StatsResponse{
+			Pending: st[domain.StatusPending],
+			Indexed: st[domain.StatusIndexed],
+			Failed:  st[domain.StatusFailed],
+		},
+	)
 }
 
+// reindex godoc
+//
+//	@ID				reindex
+//	@Summary		Queue indexing jobs (admin only)
+//	@Description	Scope "unindexed" queues pending and failed images; "all" queues every image and forces a
+//	@Description	re-embedding (use after changing the embedding model).
+//	@Tags			admin
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			scope	query		string	false	"Which images to queue"	Enums(unindexed, all)	default(unindexed)
+//	@Success		202		{object}	ReindexResponse
+//	@Failure		400		{object}	ErrorResponse
+//	@Failure		401		{object}	ErrorResponse
+//	@Failure		403		{object}	ErrorResponse
+//	@Failure		503		{object}	ErrorResponse
+//	@Router			/admin/reindex [post]
 func (h *handlers) reindex(c *echo.Context) error {
 	scope := service.ReindexScope(c.QueryParamOr("scope", string(service.ScopeUnindexed)))
 	n, err := h.deps.Admin.Reindex(c.Request().Context(), scope)

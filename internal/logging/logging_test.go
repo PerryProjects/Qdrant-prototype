@@ -10,6 +10,7 @@ import (
 )
 
 func TestJSONOutputAndLevelFilter(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	log, err := logging.New(logging.WithLevel("warn"), logging.WithOutput(&buf))
 	if err != nil {
@@ -18,7 +19,7 @@ func TestJSONOutputAndLevelFilter(t *testing.T) {
 	log.Infow("hidden", "k", 1)
 	log.Warnw("shown", "image_id", "abc")
 	var line map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &line); err != nil {
+	if err = json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &line); err != nil {
 		t.Fatalf("expected exactly one JSON line, got %q: %v", buf.String(), err)
 	}
 	if line["msg"] != "shown" || line["image_id"] != "abc" || line["level"] != "warn" || line["time"] == nil {
@@ -27,6 +28,7 @@ func TestJSONOutputAndLevelFilter(t *testing.T) {
 }
 
 func TestSlogBridgeEndsUpInZap(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	log, _ := logging.New(logging.WithOutput(&buf))
 	logging.Slog(log).Error("from echo", "path", "/x")
@@ -36,6 +38,7 @@ func TestSlogBridgeEndsUpInZap(t *testing.T) {
 }
 
 func TestInvalidSettingsAreRejected(t *testing.T) {
+	t.Parallel()
 	if _, err := logging.New(logging.WithLevel("loud")); err == nil {
 		t.Error("invalid level must be rejected")
 	}

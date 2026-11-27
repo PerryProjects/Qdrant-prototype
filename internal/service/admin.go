@@ -40,7 +40,7 @@ func (a *Admin) Reindex(ctx context.Context, scope ReindexScope) (int, error) {
 		if err != nil {
 			return n, err
 		}
-		if err := a.Queue.EnqueueImage(ctx, id, force); err != nil {
+		if err = a.Queue.EnqueueImage(ctx, id, force); err != nil {
 			return n, domain.NewError(domain.KindUnavailable, "queue_unavailable",
 				fmt.Sprintf("stopped after enqueueing %d jobs", n)).Wrap(err)
 		}

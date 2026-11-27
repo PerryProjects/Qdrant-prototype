@@ -8,10 +8,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
+
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres/model"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres/query"
-	"gorm.io/gorm"
 )
 
 // valuers converts IDs for the generated IN conditions.
@@ -31,7 +32,8 @@ func (r *UserRepo) Create(ctx context.Context, u domain.User) (domain.User, erro
 	m := userToModel(u)
 	if err := r.q.User.WithContext(ctx).Create(&m); err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
-			return domain.User{}, domain.NewError(domain.KindConflict, "email_taken", "this e-mail address is already registered").Wrap(err)
+			return domain.User{}, domain.NewError(domain.KindConflict, "email_taken", "this e-mail address is already registered").
+				Wrap(err)
 		}
 		return domain.User{}, fmt.Errorf("postgres: create user: %w", err)
 	}
@@ -102,7 +104,7 @@ func (r *RefreshTokenRepo) Rotate(ctx context.Context, oldID uuid.UUID, next dom
 			return domain.NewError(domain.KindConflict, "token_used", "refresh token was already used")
 		}
 		m := tokenToModel(next)
-		if err := t.WithContext(ctx).Create(&m); err != nil {
+		if err = t.WithContext(ctx).Create(&m); err != nil {
 			return fmt.Errorf("postgres: create refresh token: %w", err)
 		}
 		return nil
@@ -112,7 +114,9 @@ func (r *RefreshTokenRepo) Rotate(ctx context.Context, oldID uuid.UUID, next dom
 // Revoke revokes one token (idempotent).
 func (r *RefreshTokenRepo) Revoke(ctx context.Context, id uuid.UUID) error {
 	t := r.q.RefreshToken
-	if _, err := t.WithContext(ctx).Where(t.ID.Eq(id), t.RevokedAt.IsNull()).Update(t.RevokedAt, gorm.Expr("now()")); err != nil {
+	if _, err := t.WithContext(ctx).
+		Where(t.ID.Eq(id), t.RevokedAt.IsNull()).
+		Update(t.RevokedAt, gorm.Expr("now()")); err != nil {
 		return fmt.Errorf("postgres: revoke refresh token: %w", err)
 	}
 	return nil
@@ -121,7 +125,9 @@ func (r *RefreshTokenRepo) Revoke(ctx context.Context, id uuid.UUID) error {
 // RevokeAllForUser revokes every live token of the user (theft response).
 func (r *RefreshTokenRepo) RevokeAllForUser(ctx context.Context, userID uuid.UUID) error {
 	t := r.q.RefreshToken
-	if _, err := t.WithContext(ctx).Where(t.UserID.Eq(userID), t.RevokedAt.IsNull()).Update(t.RevokedAt, gorm.Expr("now()")); err != nil {
+	if _, err := t.WithContext(ctx).
+		Where(t.UserID.Eq(userID), t.RevokedAt.IsNull()).
+		Update(t.RevokedAt, gorm.Expr("now()")); err != nil {
 		return fmt.Errorf("postgres: revoke user tokens: %w", err)
 	}
 	return nil
