@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bildsuche – Prototyp</title>
+<style>
+  :root { color-scheme: light dark; --gap: 12px; }
+  body { font: 15px/1.4 system-ui, sans-serif; max-width: 1100px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.3rem; } h2 { font-size: 1rem; margin-top: 2rem; }
+  form { display: flex; gap: var(--gap); flex-wrap: wrap; align-items: center; }
+  input[type=search] { flex: 1 1 280px; padding: 8px; font-size: 1rem; }
+  button { padding: 8px 14px; font-size: 1rem; cursor: pointer; }
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--gap); margin-top: var(--gap); }
+  figure { margin: 0; border: 1px solid #8884; border-radius: 6px; overflow: hidden; }
+  figure img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; background: #8882; }
+  figcaption { padding: 6px 8px; font-size: .8rem; word-break: break-all; }
+  #msg { margin-top: var(--gap); min-height: 1.4em; }
+  .err { color: #c0392b; }
+</style>
+</head>
+<body>
+<h1>Bildsuche – Prototyp</h1>
+
+<form id="search">
+  <input type="search" id="q" placeholder="z. B. „Hund am Strand“ oder “dog on the beach”" required maxlength="500" autofocus>
+  <button>Suchen</button>
+</form>
+<div id="msg"></div>
+<div id="grid"></div>
+
+<h2>Bild hochladen</h2>
+<form id="upload">
+  <input type="file" id="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple required>
+  <button>Hochladen</button>
+</form>
+<div id="umsg"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+$('search').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('msg').className = ''; $('msg').textContent = 'Suche …'; $('grid').innerHTML = '';
+  try {
+    const r = await fetch('/search?limit=24&q=' + encodeURIComponent($('q').value));
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    $('msg').textContent = j.results.length ? j.results.length + ' Treffer (Modell: ' + j.model + ')' : 'Keine Treffer.';
+    $('grid').innerHTML = j.results.map(x =>
+      `<figure><a href="${esc(x.url)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(x.url)}" alt=""></a>` +
+      `<figcaption>${esc(x.filename || x.id)}<br>Score ${x.score.toFixed(3)}</figcaption></figure>`).join('');
+  } catch (err) { $('msg').className = 'err'; $('msg').textContent = err.message; }
+});
+
+$('upload').addEventListener('submit', async e => {
+  e.preventDefault();
+  const out = [];
+  for (const f of $('file').files) {
+    const fd = new FormData(); fd.append('file', f);
+    try {
+      const r = await fetch('/images', { method: 'POST', body: fd });
+      const j = await r.json();
+      out.push(esc(f.name) + ': ' + (r.ok ? 'angenommen, wird indexiert' + (j.queued ? '' : ' (nicht in der Queue – Reindex nötig)') : '<span class="err">' + esc(j.error) + '</span>'));
+    } catch (err) { out.push(esc(f.name) + ': <span class="err">' + esc(err.message) + '</span>'); }
+  }
+  $('umsg').innerHTML = out.join('<br>');
+});
+</script>
+</body>
+</html>

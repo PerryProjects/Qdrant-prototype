@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Downloads a SigLIP 2 ONNX export into ./models (or $MODEL_DIR).
+#
+# NOTE: The repository and file names below follow the usual layout of the onnx-community exports on
+# Hugging Face. They could NOT be verified when this script was written (huggingface.co was not
+# reachable). If a download fails, browse the repository's "Files" tab and adjust REPO/FILES.
+# Use the FULL-precision files first (not *_quantized / *_fp16) to rule out quantization effects.
+set -euo pipefail
+
+REPO="${REPO:-onnx-community/siglip2-base-patch16-224-ONNX}"
+DEST="${MODEL_DIR:-$(cd "$(dirname "$0")/.." && pwd)/models}"
+BASE="https://huggingface.co/${REPO}/resolve/main"
+mkdir -p "$DEST"
+
+fetch() { # remote path -> local name
+  echo "-> $1"
+  curl -fL --retry 3 -o "$DEST/$2" "$BASE/$1"
+}
+
+fetch onnx/vision_model.onnx vision_model.onnx
+fetch onnx/text_model.onnx   text_model.onnx
+fetch tokenizer.json         tokenizer.json
+# Optional, for reference when checking preprocessing parameters (image size, mean/std):
+fetch preprocessor_config.json preprocessor_config.json || true
+
+# Some exports keep weights in a separate "<name>.onnx_data" file; it must sit next to the .onnx.
+for f in vision_model text_model; do
+  curl -fsIL "$BASE/onnx/${f}.onnx_data" >/dev/null 2>&1 && fetch "onnx/${f}.onnx_data" "${f}.onnx_data" || true
+done
+
+echo "Done. Files in $DEST:"; ls -lh "$DEST"
+echo "Check preprocessor_config.json: image size, mean/std must match IMAGE_SIZE / IMAGE_MEAN / IMAGE_STD."

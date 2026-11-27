@@ -1,0 +1,29 @@
+[package]
+name = "embedder"
+version = "0.1.0"
+edition = "2021"
+description = "Embedding sidecar: image/text -> vector via ONNX Runtime (SigLIP 2 / CLIP-style dual encoders)"
+
+[features]
+default = []
+# Registers the CUDA execution provider. Requires a CUDA-enabled libonnxruntime at runtime.
+cuda = ["ort/cuda"]
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+ndarray = "0.17"
+# load-dynamic: libonnxruntime is located at runtime via ORT_DYLIB_PATH, so the same binary
+# works with the CPU or the GPU build of ONNX Runtime.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["ndarray", "load-dynamic"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

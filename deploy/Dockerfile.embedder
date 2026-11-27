@@ -1,0 +1,39 @@
+# Embedding sidecar (Rust, ONNX Runtime loaded dynamically).
+#
+# The ONNX Runtime shared library is taken from the official `onnxruntime` PyPI wheel (CPU build).
+# For GPU, build with --build-arg CARGO_FEATURES=cuda --build-arg ORT_PIP_PACKAGE=onnxruntime-gpu and
+# use a CUDA/cuDNN runtime base image matching that wheel (not covered by this file; untested).
+ARG ORT_VERSION=1.32.0
+ARG ORT_PIP_PACKAGE=onnxruntime
+
+FROM python:3.13-slim-bookworm AS ort
+ARG ORT_VERSION
+ARG ORT_PIP_PACKAGE
+RUN pip install --no-cache-dir "${ORT_PIP_PACKAGE}==${ORT_VERSION}" \
+ && mkdir -p /opt/onnxruntime \
+ && cp /usr/local/lib/python3.13/site-packages/onnxruntime/capi/libonnxruntime*.so* /opt/onnxruntime/
+
+FROM rust:1.97-bookworm AS build
+ARG CARGO_FEATURES=""
+WORKDIR /src
+COPY embedder/Cargo.toml embedder/Cargo.lock ./
+# Build dependencies first for better layer caching.
+RUN mkdir src && echo 'fn main(){}' > src/main.rs && touch src/lib.rs \
+ && cargo build --release ${CARGO_FEATURES:+--features $CARGO_FEATURES} && rm -rf src
+COPY embedder/src ./src
+RUN touch src/main.rs src/lib.rs && cargo build --release ${CARGO_FEATURES:+--features $CARGO_FEATURES}
+
+FROM debian:bookworm-slim
+ARG ORT_VERSION
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl libstdc++6 \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 app
+COPY --from=ort /opt/onnxruntime /opt/onnxruntime
+COPY --from=build /src/target/release/embedder /usr/local/bin/embedder
+ENV ORT_DYLIB_PATH=/opt/onnxruntime/libonnxruntime.so.${ORT_VERSION} \
+    MODEL_DIR=/models \
+    LISTEN_ADDR=0.0.0.0:8081
+USER app
+EXPOSE 8081
+CMD ["embedder"]

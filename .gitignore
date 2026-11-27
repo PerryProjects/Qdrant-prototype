@@ -1,0 +1,12 @@
+# Rust
+embedder/target/
+
+# Local environment and model weights
+deploy/.env
+.env
+models/*
+!models/.gitkeep
+
+# Go
+/bin/
+*.test

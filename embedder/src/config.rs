@@ -1,0 +1,112 @@
+//! Configuration, read once from environment variables.
+
+use anyhow::{bail, Context, Result};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    Cpu,
+    Cuda,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub listen_addr: String,
+    pub model_name: String,
+    pub vision_model: PathBuf,
+    pub text_model: PathBuf,
+    pub tokenizer: PathBuf,
+    /// Side length of the (square) model input in pixels.
+    pub image_size: u32,
+    pub image_mean: [f32; 3],
+    pub image_std: [f32; 3],
+    /// Fixed sequence length the text tower was trained with (SigLIP 2: 64).
+    pub text_max_len: usize,
+    /// SigLIP 2 was trained on lowercased text.
+    pub text_lowercase: bool,
+    pub pad_token_id: Option<u32>,
+    /// Name of the model output to use as embedding. `None` = auto-detect.
+    pub image_output: Option<String>,
+    pub text_output: Option<String>,
+    pub device: Device,
+    pub cuda_device_id: i32,
+    pub intra_threads: usize,
+    pub max_image_bytes: usize,
+}
+
+fn env_opt(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    env_opt(key).unwrap_or_else(|| default.to_string())
+}
+
+fn parse_env<T: std::str::FromStr>(key: &str, default: T) -> Result<T>
+where
+    T::Err: std::fmt::Display,
+{
+    match env_opt(key) {
+        None => Ok(default),
+        Some(v) => v
+            .trim()
+            .parse::<T>()
+            .map_err(|e| anyhow::anyhow!("{key}={v:?}: {e}")),
+    }
+}
+
+fn parse_triple(key: &str, default: [f32; 3]) -> Result<[f32; 3]> {
+    let Some(v) = env_opt(key) else {
+        return Ok(default);
+    };
+    let parts: Vec<f32> = v
+        .split(',')
+        .map(|p| p.trim().parse::<f32>())
+        .collect::<std::result::Result<_, _>>()
+        .with_context(|| format!("{key}={v:?} must be three comma-separated floats"))?;
+    match parts.as_slice() {
+        [a, b, c] => Ok([*a, *b, *c]),
+        _ => bail!("{key}={v:?} must contain exactly three values"),
+    }
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        let model_dir = PathBuf::from(env_or("MODEL_DIR", "/models"));
+        let device = match env_or("DEVICE", "cpu").to_lowercase().as_str() {
+            "cpu" => Device::Cpu,
+            "cuda" => Device::Cuda,
+            other => bail!("DEVICE={other:?}: expected \"cpu\" or \"cuda\""),
+        };
+        let image_size: u32 = parse_env("IMAGE_SIZE", 224)?;
+        if image_size == 0 {
+            bail!("IMAGE_SIZE must be > 0");
+        }
+        let text_max_len: usize = parse_env("TEXT_MAX_LEN", 64)?;
+        if text_max_len == 0 {
+            bail!("TEXT_MAX_LEN must be > 0");
+        }
+        Ok(Self {
+            listen_addr: env_or("LISTEN_ADDR", "0.0.0.0:8081"),
+            model_name: env_or("MODEL_NAME", "siglip2-base-patch16-224"),
+            vision_model: model_dir.join(env_or("VISION_MODEL_FILE", "vision_model.onnx")),
+            text_model: model_dir.join(env_or("TEXT_MODEL_FILE", "text_model.onnx")),
+            tokenizer: model_dir.join(env_or("TOKENIZER_FILE", "tokenizer.json")),
+            image_size,
+            image_mean: parse_triple("IMAGE_MEAN", [0.5, 0.5, 0.5])?,
+            image_std: parse_triple("IMAGE_STD", [0.5, 0.5, 0.5])?,
+            text_max_len,
+            text_lowercase: parse_env("TEXT_LOWERCASE", true)?,
+            pad_token_id: env_opt("PAD_TOKEN_ID")
+                .map(|v| v.trim().parse::<u32>())
+                .transpose()
+                .context("PAD_TOKEN_ID")?,
+            image_output: env_opt("IMAGE_OUTPUT"),
+            text_output: env_opt("TEXT_OUTPUT"),
+            device,
+            cuda_device_id: parse_env("CUDA_DEVICE_ID", 0)?,
+            intra_threads: parse_env("INTRA_THREADS", 0)?,
+            max_image_bytes: parse_env("MAX_IMAGE_BYTES", 25 * 1024 * 1024)?,
+        })
+    }
+}

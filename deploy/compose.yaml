@@ -1,0 +1,100 @@
+# Local development stack. Run from the repository root:
+#   cp deploy/.env.example deploy/.env      (adjust MODEL_* if needed)
+#   scripts/download-model.sh               (fills ./models)
+#   docker compose -f deploy/compose.yaml --env-file deploy/.env up --build
+name: image-search
+
+x-go-env: &go-env
+  DATABASE_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/images
+  AMQP_URL: amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+  S3_ENDPOINT: minio:9000
+  S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-localhost:9000}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+  S3_SECRET_KEY: ${S3_SECRET_KEY}
+  S3_BUCKET: images
+  QDRANT_URL: http://qdrant:6333
+  QDRANT_COLLECTION: ${QDRANT_COLLECTION:-images}
+  EMBEDDER_URL: http://embedder:8081
+  ADMIN_TOKEN: ${ADMIN_TOKEN}
+
+services:
+  api:
+    build: { context: .., dockerfile: deploy/Dockerfile.services }
+    command: ["api"]
+    environment: { <<: *go-env, HTTP_ADDR: ":8080" }
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: [postgres, rabbitmq, minio, qdrant, embedder]
+    restart: unless-stopped
+
+  worker:
+    build: { context: .., dockerfile: deploy/Dockerfile.services }
+    command: ["worker"]
+    environment: *go-env
+    depends_on: [postgres, rabbitmq, minio, qdrant, embedder]
+    restart: unless-stopped
+
+  # One-off: register existing S3 objects and enqueue them.
+  #   docker compose -f deploy/compose.yaml --env-file deploy/.env run --rm import -prefix photos/
+  import:
+    build: { context: .., dockerfile: deploy/Dockerfile.services }
+    command: ["import"]
+    environment: *go-env
+    depends_on: [postgres, rabbitmq, minio, qdrant, embedder]
+    profiles: [tools]
+
+  embedder:
+    build: { context: .., dockerfile: deploy/Dockerfile.embedder }
+    environment:
+      MODEL_NAME: ${MODEL_NAME:-siglip2-base-patch16-224}
+      VISION_MODEL_FILE: ${VISION_MODEL_FILE:-vision_model.onnx}
+      TEXT_MODEL_FILE: ${TEXT_MODEL_FILE:-text_model.onnx}
+      TOKENIZER_FILE: ${TOKENIZER_FILE:-tokenizer.json}
+      IMAGE_SIZE: ${IMAGE_SIZE:-224}
+      TEXT_MAX_LEN: ${TEXT_MAX_LEN:-64}
+    volumes: ["../models:/models:ro"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.2
+    volumes: ["qdrant:/qdrant/storage"]
+    ports: ["127.0.0.1:6333:6333"]
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: images
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d images"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: app
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+    volumes: ["rabbitmq:/var/lib/rabbitmq"]
+    ports: ["127.0.0.1:15672:15672"] # management UI
+    restart: unless-stopped
+
+  minio:
+    build: { context: .., dockerfile: deploy/Dockerfile.minio }
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
+    volumes: ["minio:/data"]
+    ports: ["127.0.0.1:9000:9000"]
+    restart: unless-stopped
+
+volumes: { qdrant: {}, pgdata: {}, rabbitmq: {}, minio: {} }
