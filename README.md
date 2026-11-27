@@ -1,162 +1,270 @@
 # Bildsuche mit Go, Qdrant und Embedding-Sidecar (Prototyp)
 
-Textsuche (Deutsch/Englisch) über Bilder: Bilder liegen auf S3, ihre Vektoren in Qdrant, Metadaten in Postgres.
-Ein Rust-Sidecar berechnet Bild- und Text-Embeddings mit ONNX Runtime (Standard-Modell: SigLIP 2 Base).
-Go und Sidecar sprechen **gRPC**; gebündelt wird auf zwei Ebenen (Worker-Batches und Micro-Batching im Sidecar, siehe unten).
+Textsuche (Deutsch/Englisch) über Bilder. Bilder liegen auf S3, Vektoren in Qdrant, Metadaten und Benutzer in
+Postgres. Ein Rust-Sidecar berechnet Bild- und Text-Embeddings mit ONNX Runtime (Standard-Modell: SigLIP 2 Base).
+Ein kleines Vue-Frontend zeigt den Prototyp, die API ist per JWT geschützt.
 
 ```
- Upload ──► API (Go) ──► S3 (Original)         Suche: Text ──► API ──► Sidecar (Text → Vektor)
-              │  └─────► Postgres (pending)                              │
-              └────────► RabbitMQ ──► Worker (Go) ══gRPC, Batch══► Sidecar (Bilder → Vektoren)
-                                         │                  Qdrant ◄─────┘ (Top-N IDs + Scores)
-                                         └─► Qdrant (1 Upsert pro Batch: Vektor, image_id, model) + Postgres (indexed)
-                                                           API: Zeilen aus Postgres + Presigned URLs
+ Browser (Vue) ──HTTP(S)──► imgsearch serve (Go, Echo v5) ──► S3 (Original, Presigned URLs)
+                              │   │  └────────────────────► Postgres (gorm: Bilder, Benutzer, Refresh-Tokens)
+                              │   └───gRPC (Text → Vektor)──► Sidecar (Rust, ONNX Runtime) ◄─┐
+                              │                                                             │ gRPC, Batches
+                              └─► RabbitMQ ──► imgsearch worker (Go) ───────────────────────┘
+                                                   └─► Qdrant (1 Upsert/Batch) + Postgres (Status)
 ```
-(`══gRPC══` zwischen Go und Sidecar, auch bei der Textsuche der API.)
 
-| Pfad | Inhalt |
+Ein einziges Go-Binary `imgsearch` enthält API, Frontend (eingebettet), Worker und Werkzeuge als Unterbefehle.
+
+## Paketlayout (`internal/`)
+
+Abhängigkeiten zeigen nach unten: `cli` → `app` → `transport`/`service`/`worker` → `domain`. `infra/*` wird nur in `app`
+verdrahtet, alle anderen Pakete deklarieren die Interfaces, die sie brauchen.
+
+| Paket | Aufgabe |
 |---|---|
-| `cmd/api` | HTTP-API: Upload, Suche, Detail, Admin, kleine Test-Oberfläche unter `/` |
-| `cmd/worker` | Konsumiert Indexierungs-Jobs (S3 → Sidecar → Qdrant → Status) |
-| `cmd/import` | Erst-Indexierung eines bestehenden S3-Bestands |
-| `internal/` | `qdrant`, `storage` (S3), `db` (Postgres + Migrationen), `queue` (RabbitMQ), `embedding` (Sidecar-Client), `indexer`, `api`, `config` |
-| `embedder/` | Rust-Sidecar (`tonic` gRPC, `axum` HTTP, `ort`, `tokenizers`) |
-| `proto/` | gRPC-Schnittstelle Go ↔ Sidecar (`embedder/v1/embedder.proto`); der Go-Code in `internal/embedding/embedderpb` ist generiert und eingecheckt |
-| `deploy/` | Dockerfiles und `compose.yaml` |
-| `scripts/download-model.sh` | lädt die ONNX-Modelldateien nach `models/` |
-| `scripts/gen-proto.sh` | erzeugt den Go-Code neu (nur nach Änderung der `.proto` nötig) |
+| `cmd/imgsearch` | `main`, nur Version und Aufruf von `cli.Execute` |
+| `cli` | cobra-Befehle: `serve`, `worker`, `import`, `migrate`, `user create`, `version` |
+| `app` | **Composition Root**: öffnet nur die Backends, die ein Befehl braucht, und verdrahtet die Services |
+| `config` | viper: Defaults → Datei → Umgebungsvariablen → Flags, Validierung je Befehl |
+| `logging` | zap `SugaredLogger` (+ Brücke zu `log/slog` für Echo) |
+| `domain` | Entitäten, typisierter `domain.Error` (Kind + stabiler Code), keine Infrastruktur |
+| `auth` | Argon2id-Hashing, JWT-Issuer (HS256, strikt validiert), Login/Refresh/Logout-Service |
+| `service` | Use Cases: Upload, Listing, Suche (mit Query-Cache), Reindex |
+| `worker` | Batch-Indexer: S3 → Sidecar → Qdrant → Status |
+| `cache` | generischer LRU/TTL-Cache mit Singleflight |
+| `transport/rest` | Echo v5: Routen, Middleware, Fehlerabbildung, SPA-Auslieferung |
+| `infra/postgres` | gorm-Repositories, versionierte SQL-Migrationen |
+| `infra/s3` · `qdrant` · `embedding` · `rabbitmq` | Adapter für S3, Qdrant (REST), Sidecar (gRPC), RabbitMQ |
+
+Konventionen: **Struct-basierte DI** (jede Komponente bekommt ein `Deps`-Struct mit ihren Collaborators; keine Globals,
+kein DI-Framework) und **Options-API** (`New(deps, opts ...Option)` mit `WithXxx`-Funktionen für alles Optionale).
 
 ## Schnellstart (Docker Compose)
 
 ```bash
-cp deploy/.env.example deploy/.env      # Passwörter anpassen
+cp deploy/.env.example deploy/.env      # AUTH_JWT_SECRET (openssl rand -base64 48), Passwörter, Bootstrap-Admin setzen
 scripts/download-model.sh               # Modell nach ./models (siehe Hinweis unten)
 docker compose -f deploy/compose.yaml --env-file deploy/.env up --build
 ```
 
-Danach: Test-Oberfläche auf <http://localhost:8080>, RabbitMQ-UI auf <http://localhost:15672>.
-Der erste Start dauert, weil der Sidecar die Modelle lädt und die API darauf wartet.
-
-Bestehenden S3-Bestand indexieren (legt Zeilen in Postgres an und stellt Jobs in die Queue; mehrfach ausführbar):
+Danach: <http://localhost:8080> (Login mit `AUTH_BOOTSTRAP_EMAIL`/`AUTH_BOOTSTRAP_PASSWORD`; der Admin wird beim ersten
+Start angelegt), RabbitMQ-UI auf <http://localhost:15672>. Weitere Werkzeuge über den Container `tools`:
 
 ```bash
-docker compose -f deploy/compose.yaml --env-file deploy/.env run --rm import -prefix photos/
+docker compose -f deploy/compose.yaml --env-file deploy/.env run --rm tools import --prefix photos/
+docker compose -f deploy/compose.yaml --env-file deploy/.env run --rm tools user create --email me@example.com --role user
 ```
 
-Für ein echtes S3 setzt du `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_USE_SSL` und lässt den `minio`-Service weg (der ist nur für die lokale Entwicklung).
-
-## API
+## Entwicklung ohne Docker
 
 ```bash
-# Upload (JPEG/PNG/WebP/GIF, max. 25 MB) -> 202, Indexierung läuft asynchron
-curl -F file=@hund.jpg localhost:8080/images
-# {"id":"…","queued":true,"status":"pending"}
-
-curl 'localhost:8080/images/<id>'                       # Status (pending|indexed|failed) + Presigned URL
-curl 'localhost:8080/search?q=Hund+am+Strand&limit=10'  # Treffer mit Score und Presigned URL
-
-# Admin (benötigt ADMIN_TOKEN; ohne gesetzten Token sind die Endpunkte deaktiviert)
-curl -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8080/admin/stats
-curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" 'localhost:8080/admin/reindex?scope=unindexed'  # pending + failed
-curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" 'localhost:8080/admin/reindex?scope=all'        # alles neu (nach Modellwechsel)
+cd web && npm ci && npm run build && cd ..   # Frontend nach web/dist (wird per go:embed eingebettet)
+go build -o imgsearch ./cmd/imgsearch        # Go >= 1.27
+POSTGRES_URL=… RABBITMQ_URL=… S3_ENDPOINT=… S3_ACCESS_KEY=… S3_SECRET_KEY=… AUTH_JWT_SECRET=… \
+  ./imgsearch serve                          # in einem zweiten Terminal: ./imgsearch worker
+cd web && npm run dev                        # Vite-Devserver (:5173), leitet /api an :8080 weiter
+cd web && npm run dev:mock                   # alternativ: Mock-Backend auf :8080 ohne Go-Dienste
 ```
 
-`queued:false` beim Upload heißt: Bild und Zeile sind gespeichert, aber RabbitMQ war nicht erreichbar. `reindex?scope=unindexed` holt das nach.
+Ohne gebautes Frontend läuft die API trotzdem; `/` antwortet dann mit einem Hinweis.
+
+## CLI
+
+```
+imgsearch serve                      HTTP-API + Frontend            (--http.addr)
+imgsearch worker                     Indexierungs-Worker (RabbitMQ)
+imgsearch import --prefix photos/    vorhandene S3-Objekte registrieren und einreihen (idempotent)
+imgsearch migrate                    Datenbank-Migrationen anwenden und beenden
+imgsearch user create --email … [--role user|admin] [--password-stdin]
+imgsearch version
+globale Flags: --config datei.yaml  --log.level debug  --log.format console
+```
+
+`serve`, `worker`, `import`, `migrate` und `user create` wenden Migrationen beim Verbinden selbst an (per Advisory Lock auch bei
+parallelem Start sicher). `user create` erzeugt ohne `--password-stdin` ein Zufallspasswort und gibt es einmalig aus.
+`import` reiht alle noch nicht indexierten Objekte ein; Bilder, die mit einem älteren Modell indexiert wurden, holt
+`reindex?scope=all` nach.
+
+## Konfiguration
+
+Jeder Schlüssel ist als Umgebungsvariable setzbar: Schlüsselpfad in Großbuchstaben, Punkte → Unterstriche
+(`s3.public_endpoint` → `S3_PUBLIC_ENDPOINT`). Alternativ per YAML-Datei (`--config`). Unbekannte Schlüssel in der Datei
+werden abgelehnt (Tippfehler fallen auf). Jeder Befehl prüft nur, was er braucht.
+
+| Schlüssel (Env) | Default | |
+|---|---|---|
+| `postgres.url` (`POSTGRES_URL`) | – | Pflicht |
+| `postgres.max_open_conns` / `max_idle_conns` / `conn_max_lifetime` / `slow_query_threshold` | 25 / 5 / 30m / 200ms | Pool; langsame Queries werden als Warnung geloggt |
+| `rabbitmq.url` (`RABBITMQ_URL`) | – | Pflicht |
+| `s3.endpoint`, `s3.access_key`, `s3.secret_key` | – | Pflicht |
+| `s3.bucket` / `region` / `use_ssl` / `presign_ttl` | `images` / `us-east-1` / `false` / `15m` | |
+| `s3.public_endpoint` / `public_use_ssl` | = `s3.endpoint` | Host in Presigned URLs, also der, den der **Browser** erreicht; er landet auch in der CSP (`img-src`) |
+| `qdrant.url` / `collection` / `api_key` | `http://localhost:6333` / `images` / – | |
+| `embedder.addr` | `localhost:8082` | gRPC-Adresse des Sidecars |
+| `http.addr` | `127.0.0.1:8080` | im Container `0.0.0.0:8080` |
+| `http.max_upload_bytes` | 25 MiB | |
+| `http.read_header_timeout` / `read_timeout` / `write_timeout` / `idle_timeout` / `shutdown_timeout` | 10s / 2m / 2m / 2m / 20s | |
+| `http.cors_origins` | leer | kommagetrennte Origins; leer = kein CORS |
+| `http.trusted_proxies` | leer | CIDRs von Reverse-Proxys, deren `X-Forwarded-For` vertraut wird. **Ohne diese Angabe sieht die API hinter einem Proxy nur dessen IP, und das Login-Rate-Limit gilt dann für alle Nutzer gemeinsam** |
+| `auth.jwt_secret` | – | Pflicht für `serve` und `user create`, mindestens 32 Bytes |
+| `auth.issuer` / `audience` | `imgsearch` / `imgsearch-web` | werden geschrieben und beim Prüfen verlangt |
+| `auth.access_ttl` / `refresh_ttl` | `15m` / `168h` | |
+| `auth.cookie_secure` | `true` | auf `false` nur für HTTP ohne TLS (lokal); sonst Secure-Cookie + HSTS |
+| `auth.login_rate_per_min` | `10` | pro Client-IP für Login und Refresh; 0 = aus; Speicher je Instanz |
+| `auth.bootstrap_email` / `bootstrap_password` | leer | legt beim Start von `serve` einen Admin an, falls noch kein Benutzer existiert |
+| `worker.batch_size` / `batch_wait` / `concurrency` | `8` / `100ms` / `2` | Bilder pro Batch; Wartezeit auf weitere Jobs; parallele Batches |
+| `worker.max_attempts` / `retry_delay` | `5` / `30s` | das Produkt ist die Ausfalltoleranz: Ist der Sidecar länger weg, wird der Job `failed` (`reindex` holt ihn nach) |
+| `search.cache_size` / `cache_ttl` | `1024` / `10m` | Cache für Query-Embeddings; 0 = aus |
+| `log.level` / `log.format` | `info` / `json` | auch `--log.level`, `--log.format` |
+
+**Umbenannt gegenüber der ersten Version:** `DATABASE_URL`→`POSTGRES_URL`, `AMQP_URL`→`RABBITMQ_URL`,
+`MAX_ATTEMPTS`→`WORKER_MAX_ATTEMPTS`, `RETRY_DELAY`→`WORKER_RETRY_DELAY`, `PRESIGN_TTL`→`S3_PRESIGN_TTL`,
+`MAX_UPLOAD_BYTES`→`HTTP_MAX_UPLOAD_BYTES`; `ADMIN_TOKEN` entfällt (Rollen im JWT). Die Pfade `/images`, `/search` und
+`/admin/*` heißen jetzt `/api/v1/…`.
+
+## API (`/api/v1`)
+
+Fehler haben immer die Form `{"error":{"code":"…","message":"…"}}` mit passendem Status. Das Frontend lokalisiert die
+stabilen `code`-Werte. Geschützte Routen brauchen `Authorization: Bearer <access_token>`; anonyme Aufrufe unbekannter
+Pfade unter `/api/v1` bekommen ebenfalls 401 (die Auth-Middleware greift für den ganzen Präfix).
+
+| Methode, Pfad | Rolle | |
+|---|---|---|
+| `POST /auth/login` `{email,password}` | – | → `{access_token, token_type, expires_in, user}`; setzt das Refresh-Cookie. Rate-Limit |
+| `POST /auth/refresh` | – (Cookie) | rotiert das Refresh-Token, liefert ein neues Access-Token. Rate-Limit |
+| `POST /auth/logout` | – (Cookie) | widerruft das Refresh-Token, löscht das Cookie (204) |
+| `GET /auth/me` | user | `{id,email,role}` |
+| `POST /images` (multipart `file`) | user | → 202 `{id,status:"pending",queued}`; 413 / 415 bei Größe / Typ |
+| `GET /images?limit=&cursor=` | user | Keyset-Paginierung, neueste zuerst → `{items, next_cursor}` |
+| `GET /images/{id}` | user | Status, Fehlergrund, Presigned URL |
+| `GET /search?q=&limit=` | user | → `{query, model, results:[{id,filename,content_type,score,url}]}` |
+| `GET /admin/stats` · `POST /admin/reindex?scope=unindexed\|all` | admin | |
+| `GET /healthz` · `GET /readyz` | – | Liveness / Readiness (Datenbank) |
+
+`queued:false` beim Upload heißt: Bild und Zeile sind gespeichert, RabbitMQ war aber nicht erreichbar;
+`reindex?scope=unindexed` holt das nach.
+
+### Auth-Modell
+
+* **Access-Token:** JWT (HS256), 15 Minuten, Claims `iss`, `aud`, `sub` (Benutzer-ID), `role`, `iat`, `nbf`, `exp`, `jti`.
+  Geprüft werden Signatur, **ausschließlich HS256** (`none` und andere Algorithmen werden abgelehnt), Issuer, Audience und
+  Ablauf (5 s Toleranz). Es wird nur im Authorization-Header akzeptiert, nie in der URL.
+* **Refresh-Token:** undurchsichtig (32 Zufallsbytes), nur als SHA-256-Hash in Postgres, **rotierend**, 7 Tage. Es reist
+  ausschließlich als `HttpOnly; SameSite=Strict`-Cookie (Pfad `/api/v1/auth`, `Secure` per Konfiguration), nie im Body.
+  Das Frontend hält das Access-Token nur im Speicher und stellt die Sitzung per stillem Refresh wieder her.
+* **Diebstahlerkennung:** Wird ein bereits rotiertes Token nach mehr als 10 s erneut vorgelegt, werden **alle** Sitzungen
+  des Benutzers beendet. Innerhalb von 10 s (zwei Tabs, die gleichzeitig refreshen) bekommt der Aufrufer nur ein
+  Access-Token ohne neues Cookie.
+* **Passwörter:** Argon2id (64 MiB, t=2, p=2; die Parameter stehen im Hash). Unbekannte E-Mails kosten dieselbe Zeit wie
+  falsche Passwörter und liefern dieselbe Antwort.
+* **Weitere Härtung:** Login-/Refresh-Rate-Limit pro IP, CSP ohne `unsafe-inline`/`unsafe-eval`, HSTS bei TLS, `nosniff`,
+  `frame-ancestors 'none'`, Token-Antworten `no-store` und nie gzip-komprimiert, strenges JSON (unbekannte Felder werden
+  abgelehnt), Upload-Typ wird am Inhalt erkannt (nicht am Client-Header).
+
+## Frontend (`web/`)
+
+Vue 3 + TypeScript + Vite, ohne UI-Framework, deutsch, hell/dunkel. Seiten: Anmeldung, Suche, Hochladen (mit
+Statusverfolgung bis „indexiert“ oder „fehlgeschlagen“), Bibliothek (Paginierung), Administration. `npm run build`
+schreibt nach `web/dist`; `web/embed.go` bettet das Ergebnis ein. `npm run dev:mock` startet ein Mock-Backend, das den
+API-Vertrag nachbildet (nur für die Frontend-Entwicklung).
 
 ## Sidecar (Rust): gRPC und Batching
 
-**gRPC** (Port 8082, `proto/embedder/v1/embedder.proto`):
-
-| RPC | |
-|---|---|
-| `GetInfo` | Modell, Dimension, Gerät, effektive Batch-Größen, Request-Limits |
-| `EmbedImages(images[])` | Ergebnisse in Request-Reihenfolge, Vektoren L2-normalisiert |
-| `EmbedTexts(texts[])` | wie oben |
-
-Pro Element gibt es entweder einen Vektor oder `invalid_input` (nicht dekodierbares Bild, leerer Text). Ein kaputtes Bild kippt also nicht das ganze Batch. Infrastrukturfehler schlagen den ganzen Aufruf mit Statuscode fehl: `INVALID_ARGUMENT` (leer/zu viele Elemente), `RESOURCE_EXHAUSTED` (Sidecar überlastet), `INTERNAL`. Der Go-Client teilt große Batches selbst nach Elementzahl und Byte-Budget auf.
+**gRPC** (Port 8082, `proto/embedder/v1/embedder.proto`): `GetInfo`, `EmbedImages(images[])`, `EmbedTexts(texts[])`.
+Ergebnisse in Request-Reihenfolge, Vektoren L2-normalisiert. Pro Element gibt es entweder einen Vektor oder
+`invalid_input` (nicht dekodierbares Bild, leerer Text), ein kaputtes Bild kippt also nicht das Batch.
+Infrastrukturfehler schlagen den Aufruf mit Statuscode fehl (`INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED`, `INTERNAL`).
+Der Go-Client teilt große Batches nach Elementzahl und Byte-Budget auf. Der Go-Code in
+`internal/infra/embedding/embedderpb` ist generiert und eingecheckt (`scripts/gen-proto.sh`); die Rust-Seite generiert
+beim Build (`protoc` kommt über das Crate `protoc-bin-vendored`).
 
 **Batching auf zwei Ebenen:**
+1. *Worker:* bis zu `worker.batch_size` Jobs, parallele S3-Downloads, **ein** `EmbedImages`-Aufruf, **ein** Qdrant-Upsert,
+   **ein** Status-`UPDATE`. Ack, Retry und Dead-Letter bleiben pro Job: Ein defektes Bild landet in der
+   Dead-Letter-Queue, der Rest des Batches wird normal indexiert.
+2. *Sidecar:* pro Modell ein Inferenz-Thread, der gleichzeitige Anfragen (mehrere Worker, Suchanfragen) zu **einem**
+   ONNX-Lauf zusammenfasst (`MAX_BATCH_SIZE`, `BATCH_MAX_WAIT_MS`). Beim Start muss ein Zwei-Elemente-Batch dasselbe
+   Ergebnis liefern wie der Einzelaufruf (Kosinus ≥ 0,999); sonst (z. B. Export mit fester Batch-Dimension) fällt der
+   Sidecar auf Batch-Größe 1 zurück. `GET :8081/stats` zeigt, wie stark gebündelt wird.
 
-1. *Worker:* holt bis zu `WORKER_BATCH_SIZE` Jobs aus RabbitMQ (oder weniger, wenn nach `WORKER_BATCH_WAIT` nichts nachkommt), lädt die Bilder parallel von S3, schickt sie in **einem** `EmbedImages`-Aufruf und schreibt die Vektoren in **einem** Qdrant-Upsert. Ack, Retry und Dead-Letter bleiben pro Job: Ein defektes Bild landet in der Dead-Letter-Queue, der Rest des Batches wird normal indexiert.
-2. *Sidecar:* pro Modell ein Inferenz-Thread, der gleichzeitig eintreffende Anfragen (mehrere Worker, Suchanfragen der API) zu **einem** ONNX-Lauf zusammenfasst, bis `MAX_BATCH_SIZE` Elemente oder `BATCH_MAX_WAIT_MS` nach dem ersten Element. Die Bild-Decodierung läuft parallel auf mehreren Kernen.
-
-Beim Start prüft der Sidecar je Modell, ob ein Zwei-Elemente-Batch dasselbe Ergebnis liefert wie der Einzelaufruf (Kosinus ≥ 0,999). Exporte mit fester Batch-Dimension 1 oder abweichenden Ergebnissen fallen automatisch auf Batch-Größe 1 zurück (Warnung im Log, sichtbar in `GetInfo` und `/info`).
-Ob `MAX_BATCH_SIZE` und `WORKER_BATCH_SIZE` etwas bringen, hängt von Modell und Hardware ab (am meisten auf der GPU). `GET :8081/stats` zeigt `batches` und `items` je Modell (Ø Batch-Größe = items / batches).
-
-**HTTP** (Port 8081): `/healthz`, `/info`, `/stats` sowie Einzel-Endpunkte zum Debuggen mit curl (`POST /embed/image` mit Bildbytes, `POST /embed/text` mit `{"text":"…"}`). Die Go-Services nutzen sie nicht.
-
-Beim Start werden beide Modelle geladen und je einmal durchgerechnet. Der Sidecar bricht mit klarer Meldung ab, wenn Ein-/Ausgänge nicht passen oder Bild- und Text-Dimension verschieden sind.
-Die Embedding-Ausgabe wird automatisch gewählt (`image_embeds`/`text_embeds`, sonst `pooler_output`, sonst erster Output); sie muss die Form `[Batch, D]` haben. Mit `IMAGE_OUTPUT`/`TEXT_OUTPUT` kannst du sie festlegen.
-
-Wichtige Variablen: `MODEL_DIR`, `MODEL_NAME`, `VISION_MODEL_FILE`, `TEXT_MODEL_FILE`, `TOKENIZER_FILE`, `IMAGE_SIZE`, `IMAGE_MEAN`/`IMAGE_STD`, `TEXT_MAX_LEN`, `TEXT_LOWERCASE`, `PAD_TOKEN_ID`, `DEVICE` (`cpu`|`cuda`), `ORT_DYLIB_PATH` (Pfad zu `libonnxruntime.so`), `GRPC_ADDR` (`0.0.0.0:8082`), `LISTEN_ADDR` (`0.0.0.0:8081`), `MAX_BATCH_SIZE` (16; 1 = aus), `BATCH_MAX_WAIT_MS` (5), `MAX_REQUEST_ITEMS` (64), `MAX_REQUEST_BYTES` (128 MiB).
-
-## Konfiguration Go-Services
-
-| Variable | Default | |
-|---|---|---|
-| `DATABASE_URL`, `AMQP_URL`, `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | – (Pflicht) | |
-| `S3_BUCKET` / `S3_REGION` / `S3_USE_SSL` | `images` / `us-east-1` / `false` | |
-| `S3_PUBLIC_ENDPOINT` | `S3_ENDPOINT` | Host, der in Presigned URLs steht, also der, den der **Client** erreicht |
-| `QDRANT_URL` / `QDRANT_COLLECTION` / `QDRANT_API_KEY` | `http://localhost:6333` / `images` / – | |
-| `EMBEDDER_ADDR` | `localhost:8082` | gRPC-Adresse des Sidecars (ersetzt das frühere `EMBEDDER_URL`) |
-| `HTTP_ADDR` / `ADMIN_TOKEN` | `:8080` / leer (Admin aus) | |
-| `PRESIGN_TTL` / `MAX_UPLOAD_BYTES` | `15m` / 25 MiB | |
-| `WORKER_BATCH_SIZE` / `WORKER_BATCH_WAIT` | `8` / `100ms` | Bilder pro Batch; Wartezeit auf weitere Jobs nach dem ersten (bei Last füllen sich Batches ohne Wartezeit). Der Worker hält bis zu Batch-Größe × Concurrency Bilder im Speicher |
-| `WORKER_CONCURRENCY` | `2` | Batches, die parallel verarbeitet werden (RabbitMQ-Prefetch = Batch-Größe × Concurrency) |
-| `MAX_ATTEMPTS` / `RETRY_DELAY` | `5` / `30s` | Versuche pro Job und Pause dazwischen. Das Produkt ist die Ausfalltoleranz: Ist der Sidecar länger weg, wird der Job `failed`. `reindex?scope=unindexed` holt solche Bilder nach |
+HTTP-Port 8081: `/healthz`, `/info`, `/stats` und Einzel-Endpunkte zum Debuggen mit curl. Wichtige Variablen:
+`MODEL_DIR`, `MODEL_NAME`, `VISION_MODEL_FILE`, `TEXT_MODEL_FILE`, `TOKENIZER_FILE`, `IMAGE_SIZE`, `IMAGE_MEAN`/`IMAGE_STD`,
+`TEXT_MAX_LEN`, `TEXT_LOWERCASE`, `PAD_TOKEN_ID`, `IMAGE_OUTPUT`/`TEXT_OUTPUT`, `DEVICE` (`cpu`|`cuda`), `ORT_DYLIB_PATH`,
+`GRPC_ADDR`, `LISTEN_ADDR`, `MAX_BATCH_SIZE` (16; 1 = aus), `BATCH_MAX_WAIT_MS` (5), `MAX_REQUEST_ITEMS` (64),
+`MAX_REQUEST_BYTES` (128 MiB). Beim Start werden beide Modelle geladen und durchgerechnet; passen Ein-/Ausgänge oder
+Dimensionen nicht, bricht der Sidecar mit klarer Meldung ab.
 
 ## Modellwechsel
 
-Vektoren verschiedener Modelle sind nicht vergleichbar. Deshalb:
+Vektoren verschiedener Modelle sind nicht vergleichbar. Jeder Qdrant-Punkt trägt `model`; die Suche filtert immer auf
+das aktuelle Modell. API und Worker lernen das Modell beim Start vom Sidecar. Liefert er später ein anderes, antwortet
+die Suche mit 503 `model_changed` und der Worker schreibt nichts. Bei anderer Vektorgröße verweigert der Start
+(Collection-Prüfung), setze dann einen neuen `QDRANT_COLLECTION`. Ablauf: neuen Sidecar starten → `serve` und `worker`
+neu starten → `POST /api/v1/admin/reindex?scope=all`. Bis dahin liefert die Suche keine Treffer.
 
-* Jeder Punkt in Qdrant trägt `model`; die Suche filtert immer auf das aktuelle Modell. Alte Vektoren tauchen nie in Ergebnissen auf.
-* API und Worker lernen das Modell beim Start vom Sidecar. Liefert der Sidecar später ein anderes, antwortet die Suche mit 503, und der Worker schreibt nichts.
-* Hat das neue Modell eine andere Vektorgröße, weigert sich der Start (Collection-Prüfung). Setze dann einen neuen `QDRANT_COLLECTION`.
-* Ablauf: neuen Sidecar starten → API und Worker neu starten → `POST /admin/reindex?scope=all`. Bis dahin liefert die Suche keine Treffer.
-
-## Entwicklung und Tests
+## Tests
 
 ```bash
-go vet ./... && go test ./...                    # Unit-Tests (Fakes für Qdrant, Sidecar, DB, Queue)
-
-# Integrationstests gegen echte Dienste (Entwicklungs-Broker/-DB verwenden! Die Queue-Tests löschen
-# die Queues image.index*, die DB-Tests legen kurzlebige Schemas an):
-TEST_DATABASE_URL=postgres://app:app@127.0.0.1:5432/images \
-TEST_AMQP_URL=amqp://guest:guest@127.0.0.1:5672/ go test ./internal/db/... ./internal/queue/...
-
-cd embedder
-cargo test                                       # Preprocessing/Tokenizer
-ORT_DYLIB_PATH=/pfad/zu/libonnxruntime.so cargo test   # zusätzlich: echte ONNX-Inferenz, Batching und gRPC mit Mini-Modellen
+go vet ./... && go test -race ./...            # Unit-Tests; DB-/Queue-Tests werden ohne die Variablen übersprungen
+# Integrationstests gegen echte Dienste (Entwicklungs-DB/-Broker! Die Queue-Tests löschen die Queues image.index*):
+TEST_DATABASE_URL=postgres://app:app@127.0.0.1:5432/images TEST_AMQP_URL=amqp://guest:guest@127.0.0.1:5672/ go test -race ./...
+cd embedder && ORT_DYLIB_PATH=/pfad/zu/libonnxruntime.so cargo test    # echte ONNX-Inferenz mit Mini-Modellen
+cd web && npm run typecheck && npm run build
 ```
 
-`embedder/tests/fixtures/make_fixtures.py` erzeugt die Mini-ONNX-Modelle (nur Schnittstellen-Attrappen, keine echten Embeddings).
-Die Bibliothek `libonnxruntime.so` bekommst du z. B. aus dem PyPI-Paket `onnxruntime` (`…/onnxruntime/capi/`).
-Nach Änderungen an `proto/embedder/v1/embedder.proto`: `scripts/gen-proto.sh` (Go; braucht `protoc`, `protoc-gen-go`, `protoc-gen-go-grpc`). Die Rust-Seite generiert beim Build selbst und bringt ihr `protoc` über das Crate `protoc-bin-vendored` mit.
+## Moderne Go-Features, die tatsächlich genutzt werden
+
+Auf Go 1.27.1 geprüft: `errors.AsType` (Fehlerklassifizierung), `sync.WaitGroup.Go` (Worker, Tests, CLI),
+`encoding/json/v2` (Echo-Serializer: strenge Dekodierung, `[]` statt `null`), `testing/synctest` (Cache-Tests mit
+virtueller Zeit), Range-over-func-Iteratoren (`ImageRepo.IDs`, seitenweiser Reindex), `strings.SplitSeq`, `min`/`max`,
+`for range n`. `go.mod` verlangt Go ≥ 1.27.
+
+Performance-relevante Entscheidungen (**nicht gemessen**): gorm mit `SkipDefaultTransaction` und Prepared Statements,
+Batch-Updates statt Einzelstatements, Keyset- statt Offset-Paginierung, Query-Embedding-Cache mit Singleflight,
+Upload ohne `ReadAll` (der Multipart-Teil wird gesniffed, zurückgespult und gestreamt), Echo v5 mit vorkompilierter
+Middleware-Kette, gRPC-Batching. gorm ist langsamer als rohes pgx; hier dominiert die Inferenz, und die Hot Paths sind
+Einzelstatements.
 
 ## Was geprüft wurde, und was nicht
 
 **Geprüft (lokal, ohne Docker):**
-* Go: Unit-Tests für alle Pakete; Integrationstests gegen echtes Postgres 16 (Migrationen auch parallel, Paging, Status) und echtes RabbitMQ (Retry mit Verzögerung, Dead-Letter, Attempt-Zählung, kaputte Nachrichten, Batch-Bildung, gemischte Ergebnisse innerhalb eines Batches, Teil-Batch nach `BATCH_WAIT`).
-* gRPC: Go-Client gegen einen Go-Fake-Server (Statuscodes, Fehler pro Element, Reihenfolge, Aufteilen großer Batches, Modellwechsel im Batch) und Rust-Server mit generiertem Rust-Client (Batch mit Teilfehlern, Request-Limits).
-* Rust: Preprocessing, Tokenizer-Padding/Truncation, ONNX-Inferenz mit synthetischen Mini-Modellen (inkl. `attention_mask`), Batch == Einzelergebnis, nachweisliches Zusammenfassen nebenläufiger Anfragen, Fallback bei fester Batch-Dimension.
-* Ende-zu-Ende mit echten Prozessen über gRPC: Rust-Sidecar (Mini-Modelle) + Go-API + Worker + Import + Postgres + RabbitMQ + MinIO. Upload, Suche (Ranking und Scores gegen unabhängige Cosinus-Rechnung bestätigt), Presigned URL, defektes Bild → `failed` + Dead-Letter, Massenimport von 60 Bildern (8 Worker-Batches, 57 Bilder in 8 ONNX-Läufen, 57 + 4 Punkte in Qdrant, 3 defekte korrekt `failed`), Sidecar-Ausfall mit Wiederverbindung und Nachholen per Reindex, Modellwechsel.
-* Die Rust-Stufe des Dockerfiles wurde nachgestellt (Verzeichnisstruktur mit `proto/`, Dependency-Layer mit Stub, dann echter Build mit `--locked`).
+* Go: Unit-Tests aller Pakete mit `-race`; Integrationstests gegen echtes Postgres 16 (parallele Migration,
+  Keyset-Paginierung mit Zeitstempel-Gleichstand, atomare Token-Rotation unter Nebenläufigkeit) und echtes RabbitMQ
+  (Retry, Dead-Letter, Batches). Die Auth-Tests decken `alg=none`, falschen Algorithmus, Fremd-Secret, falschen
+  Issuer/Audience, manipulierte Payload, Ablauf mit Toleranz, Reuse-Erkennung und das Grace-Fenster ab.
+* Rust: Preprocessing, Tokenizer, ONNX-Inferenz mit synthetischen Modellen, Batching, gRPC.
+* **Ende-zu-Ende mit dem echten Binary** gegen Postgres, RabbitMQ, MinIO und den Rust-Sidecar (synthetische Modelle):
+  Login, Cookie-Attribute, Rotation, Wiederverwendung nach dem Grace-Fenster beendet alle Sitzungen, Rollenprüfung,
+  `user create`, Upload, Indexierung, Suche, Logout.
+* **Browser (Playwright/Chromium) gegen das echte Backend:** Weiterleitung nach `/login`, Fehlermeldung, Login, Upload mit
+  Statusverfolgung inkl. defektem Bild, Suche, Bilder laden von der fremden S3-Origin unter strikter CSP, Bibliothek,
+  Admin, Reload stellt die Sitzung wieder her, Logout; keine CSP-Verstöße, keine Konsolenfehler, keine fehlgeschlagenen
+  Requests. Dabei zeigte das UI englische Server-Meldungen; es lokalisiert jetzt nach `code`.
 
 **Nicht geprüft:**
-* **Echtes SigLIP-2-Modell.** Hugging Face war aus der Entwicklungsumgebung nicht erreichbar. Weder Dateinamen in `download-model.sh` noch die Ausgabenamen der echten ONNX-Exporte noch die Retrieval-Qualität sind getestet. Die Mini-Modelle beweisen die Mechanik, nicht die Qualität. Ob die echten Exporte eine dynamische Batch-Dimension haben, zeigt sich beim Start (`max_image_batch`/`max_text_batch` in `/info`); sonst läuft der Sidecar korrekt, aber ohne Batching.
-* **Durchsatz.** Es gibt keine Messung mit echten Modellen oder GPU. Dass Batching hilft, ist die übliche Erwartung bei ONNX Runtime, hier aber nicht gemessen. Die Standardwerte (`16`, `8`) sind Schätzungen. Miss mit `/stats` und echten Bildern, bevor du sie anfasst.
-* **Preprocessing-Parität.** Bild-Resize (Bilinear über die `image`-Crate) und Tokenisierung folgen meiner Kenntnis des SigLIP-Preprocessings (Resize auf Zielgröße ohne Crop, Mittelwert/Std 0,5, Kleinschreibung, Länge 64). Abweichungen zu PIL/Transformers sind möglich und senken die Qualität unbemerkt. Vergleiche vor dem Produktiveinsatz einige Embeddings mit der Python-Referenz (Kosinus-Ähnlichkeit sollte nahe 1 liegen).
-* **Echtes Qdrant.** Qdrant war nicht startbar (kein Docker-Daemon, Download gesperrt). Die REST-Aufrufe (Query-API `POST /points/query`, Collection-Anlage, Payload-Index, Batch-Upsert) sind aus meinem Kenntnisstand geschrieben und nur gegen einen eigenen In-Memory-Fake (`internal/qdrant/qdranttest`) getestet. Das ist der wahrscheinlichste Ort für kleine Abweichungen. Bei einem Fehler im ersten Lauf ist die Fehlermeldung des Servers im Log.
-* **Docker-Builds und `compose up`.** Nur `docker compose config` (statische Validierung), Existenz der verwendeten Image-Tags und die nachgestellte Rust-Build-Stufe wurden geprüft. Die Dockerfiles wurden nicht gebaut. Der GPU-Pfad (`--features cuda`, `onnxruntime-gpu`) ist komplett ungetestet.
-* gRPC über echte Container-Netze (Namensauflösung, Healthchecks), Last- und Dauerverhalten, Reconnects bei RabbitMQ-Verlust im Worker (der Worker beendet sich, Compose startet ihn neu). gRPC läuft unverschlüsselt (internes Netz); für andere Umgebungen TLS oder ein Service Mesh davorsetzen.
+* **Echtes SigLIP-2-Modell** (Hugging Face war nicht erreichbar): Dateinamen in `download-model.sh`, Ausgabenamen der
+  Exporte und die Suchqualität sind ungetestet; die Mini-Modelle beweisen die Mechanik, nicht die Qualität. Auch das
+  Preprocessing (Resize, Normalisierung, Tokenisierung) ist nicht gegen die Python-Referenz verglichen.
+* **Echtes Qdrant:** nur gegen einen eigenen In-Memory-Fake (`internal/infra/qdrant/qdranttest`) getestet; die REST-Aufrufe
+  stammen aus meinem Kenntnisstand.
+* **Docker-Builds und `compose up`:** nur `docker compose config` sowie nachgestellte Teilschritte (Rust-Build,
+  `npm ci && npm run build`, `go build`). Die Dockerfiles wurden nicht gebaut. GPU-Pfad ungetestet.
+* **HTTPS** (Secure-Cookie, HSTS), Betrieb hinter einem Reverse-Proxy, mehrere API-Instanzen (das Rate-Limit ist pro
+  Instanz), Last- und Dauerverhalten, **Durchsatz** (keine Benchmarks).
+* Frontend nur in Chromium getestet (nicht Firefox/Safari); Drag-and-drop ist verdrahtet, aber nicht automatisiert getestet.
 
-## Bekannte Grenzen des Prototyps
+## Bekannte Grenzen
 
-* **Keine Authentifizierung** auf Upload und Suche (nur `/admin/*` hat ein Bearer-Token). Vor der Veröffentlichung nachrüsten.
-* Kein Löschen von Bildern. Ein gelöschter Postgres-Eintrag wird in der Suche zwar übersprungen, der Vektor bleibt aber in Qdrant.
-* Pro Modell eine ONNX-Session auf einem Inferenz-Thread: Läufe sind seriell, innerhalb eines Laufs wird gebündelt. Mehr Parallelität bräuchte mehrere Sessions oder Sidecars.
-* Bilder werden für Upload und Indexierung komplett im Speicher gehalten (Limit 25 MiB beim Upload, 50 MiB pro Bild im Worker; im Worst Case also Batch-Größe × Concurrency × 50 MiB).
-* Qdrant wird weiter über REST angesprochen (gRPC gibt es nur zwischen Go und Sidecar). Batch-Upserts sind schon drin; ein Qdrant-gRPC-Client wäre erst bei sehr großen Beständen ein Thema.
-* `RETRY_DELAY` gilt pro Nachricht; die Verzögerung ist konstant (kein Backoff).
-* Alpha-Kanäle werden beim Dekodieren verworfen (wie `convert("RGB")` in PIL): Es zählen die gespeicherten Farbwerte transparenter Pixel, nicht ein Hintergrund. Bei PNGs mit viel Transparenz kann das die Embeddings verfälschen (nicht untersucht).
-* `go.mod` verlangt Go ≥ 1.26 (durch neue `golang.org/x/*`-Versionen).
+* **Alle angemeldeten Benutzer sehen alle Bilder** (der Besitzer wird gespeichert, aber nicht zur Filterung genutzt).
+* **Access-Tokens sind bis zum Ablauf (15 min) nicht widerrufbar.** Ein deaktivierter Benutzer kann sofort nicht mehr
+  refreshen und `/auth/me` nicht mehr nutzen, andere Routen akzeptieren sein Token aber noch bis zum Ablauf.
+* Kein Passwort-Reset, keine E-Mail-Bestätigung, keine Benutzerverwaltung über API/UI (nur `imgsearch user create`), keine
+  Kontosperre, nur das IP-Rate-Limit. HS256 mit einem Secret ohne Schlüsselrotation (`kid`); ein Secret-Wechsel macht alle
+  Tokens ungültig.
+* Der CSRF-Schutz des Refresh-Cookies beruht auf `SameSite=Strict`.
+* Der gespeicherte Fehlergrund fehlgeschlagener Bilder ist technisch und englisch und für jeden Angemeldeten sichtbar.
+* Kein Löschen von Bildern (der Vektor bleibt in Qdrant, wird in der Suche aber übersprungen); keine Thumbnails (das
+  Raster lädt die Originale).
+* Pro Modell eine ONNX-Session auf einem Inferenz-Thread; Bilder werden im Worker komplett im Speicher gehalten
+  (Worst Case Batch-Größe × Concurrency × 50 MiB).
+* gRPC zum Sidecar ist unverschlüsselt (internes Netz); Qdrant wird über REST angesprochen.

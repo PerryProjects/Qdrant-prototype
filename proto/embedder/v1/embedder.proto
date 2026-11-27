@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package embedder.v1;
 
-option go_package = "github.com/perryprojects/qdrant-prototype/internal/embedding/embedderpb;embedderpb";
+option go_package = "github.com/perryprojects/qdrant-prototype/internal/infra/embedding/embedderpb;embedderpb";
 
 // Embedding sidecar. Image and text towers come from the same model, so vectors are comparable.
 // All returned vectors are L2-normalized.

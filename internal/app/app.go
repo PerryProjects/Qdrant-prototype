@@ -1,38 +1,159 @@
-// Package app holds the startup wiring shared by the binaries.
+// Package app is the composition root: it opens the backends a command needs and wires the
+// services together. Every component receives its dependencies explicitly (Deps structs and
+// functional options); there are no globals and no DI framework.
 package app
 
 import (
 	"context"
 	"fmt"
-	"log/slog"
-	"os"
+	"io/fs"
+	"net/url"
 	"time"
 
+	"github.com/perryprojects/qdrant-prototype/internal/auth"
 	"github.com/perryprojects/qdrant-prototype/internal/config"
-	"github.com/perryprojects/qdrant-prototype/internal/db"
-	"github.com/perryprojects/qdrant-prototype/internal/embedding"
-	"github.com/perryprojects/qdrant-prototype/internal/qdrant"
-	"github.com/perryprojects/qdrant-prototype/internal/storage"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/rabbitmq"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/s3"
+	"github.com/perryprojects/qdrant-prototype/internal/service"
+	"github.com/perryprojects/qdrant-prototype/internal/transport/rest"
+	"github.com/perryprojects/qdrant-prototype/internal/worker"
+	"go.uber.org/zap"
 )
 
-func InitLogging() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
-}
+// Container holds the opened backends. Fields are nil unless the matching Option was given.
+type Container struct {
+	Config *config.Config
+	Log    *zap.SugaredLogger
 
-type Deps struct {
-	Cfg      *config.Config
-	DB       *db.DB
-	Store    *storage.Store
-	Embedder *embedding.Client
-	Qdrant   *qdrant.Client
-	// Model and Dim are what the embedding sidecar reported at startup.
+	Store     *postgres.Store
+	Blobs     *s3.Store
+	Embedder  *embedding.Client
+	Vectors   *qdrant.Client
+	Publisher *rabbitmq.Publisher
+
+	// Model and Dim are what the embedding sidecar reported at startup (only with WithEmbedder).
 	Model string
 	Dim   int
+
+	closers []func()
 }
 
-// retry runs fn until it succeeds or the timeout expires; dependencies start in arbitrary order
-// under docker compose, so a short wait-for-ready is more robust than crashing immediately.
-func retry(ctx context.Context, what string, timeout time.Duration, fn func(context.Context) error) error {
+type plan struct {
+	postgres, blobs, embedder, publisher bool
+	waitTimeout                          time.Duration
+}
+
+// Option selects which backends New connects to.
+type Option func(*plan)
+
+// WithPostgres connects to Postgres and applies pending migrations.
+func WithPostgres() Option { return func(p *plan) { p.postgres = true } }
+
+// WithBlobStore connects to S3 and makes sure the bucket exists.
+func WithBlobStore() Option { return func(p *plan) { p.blobs = true } }
+
+// WithEmbedder connects to the embedding sidecar, learns the model from it and makes sure the Qdrant
+// collection exists with matching parameters.
+func WithEmbedder() Option { return func(p *plan) { p.embedder = true } }
+
+// WithPublisher connects to RabbitMQ for publishing indexing jobs.
+func WithPublisher() Option { return func(p *plan) { p.publisher = true } }
+
+// WithWaitTimeout sets how long to wait for each backend to become ready (default 90s; the
+// embedding sidecar gets at least 5 minutes because loading the models can be slow).
+func WithWaitTimeout(d time.Duration) Option { return func(p *plan) { p.waitTimeout = d } }
+
+// New connects to the selected backends. Backends start in arbitrary order under docker compose, so
+// each is retried with backoff before giving up.
+func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts ...Option) (*Container, error) {
+	p := plan{waitTimeout: 90 * time.Second}
+	for _, o := range opts {
+		o(&p)
+	}
+	c := &Container{Config: cfg, Log: log}
+	fail := func(err error) (*Container, error) {
+		c.Close()
+		return nil, err
+	}
+
+	if p.postgres {
+		err := retry(ctx, log, "postgres", p.waitTimeout, func(ctx context.Context) (err error) {
+			c.Store, err = postgres.Open(ctx, cfg.Postgres.URL, postgres.Deps{Log: log},
+				postgres.WithMaxOpenConns(cfg.Postgres.MaxOpenConns),
+				postgres.WithMaxIdleConns(cfg.Postgres.MaxIdleConns),
+				postgres.WithConnMaxLifetime(cfg.Postgres.ConnMaxLifetime),
+				postgres.WithSlowQueryThreshold(cfg.Postgres.SlowQueryThreshold),
+			)
+			return err
+		})
+		if err != nil {
+			return fail(err)
+		}
+		c.closers = append(c.closers, func() { _ = c.Store.Close() })
+		if err := c.Store.Migrate(ctx); err != nil {
+			return fail(err)
+		}
+	}
+
+	if p.blobs {
+		pubEndpoint, pubSSL := cfg.PublicS3Endpoint()
+		var err error
+		c.Blobs, err = s3.New(cfg.S3.Endpoint, cfg.S3.Bucket, s3.Credentials{AccessKey: cfg.S3.AccessKey, SecretKey: cfg.S3.SecretKey},
+			s3.WithRegion(cfg.S3.Region), s3.WithSSL(cfg.S3.UseSSL), s3.WithPublicEndpoint(pubEndpoint, pubSSL))
+		if err != nil {
+			return fail(err)
+		}
+		if err := retry(ctx, log, "s3", p.waitTimeout, c.Blobs.EnsureBucket); err != nil {
+			return fail(err)
+		}
+	}
+
+	if p.embedder {
+		var err error
+		if c.Embedder, err = embedding.New(cfg.Embedder.Addr); err != nil {
+			return fail(err)
+		}
+		c.closers = append(c.closers, func() { _ = c.Embedder.Close() })
+		err = retry(ctx, log, "embedder", max(p.waitTimeout, 5*time.Minute), func(ctx context.Context) error {
+			info, err := c.Embedder.Info(ctx)
+			c.Model, c.Dim = info.Model, info.Dim
+			return err
+		})
+		if err != nil {
+			return fail(err)
+		}
+		c.Vectors = qdrant.New(cfg.Qdrant.URL, cfg.Qdrant.Collection, qdrant.WithAPIKey(cfg.Qdrant.APIKey))
+		if err := retry(ctx, log, "qdrant", p.waitTimeout, func(ctx context.Context) error { return c.Vectors.EnsureCollection(ctx, c.Dim) }); err != nil {
+			return fail(err)
+		}
+		log.Infow("embedding backend ready", "model", c.Model, "dim", c.Dim, "collection", cfg.Qdrant.Collection)
+	}
+
+	if p.publisher {
+		err := retry(ctx, log, "rabbitmq", p.waitTimeout, func(context.Context) (err error) {
+			c.Publisher, err = rabbitmq.NewPublisher(cfg.RabbitMQ.URL, rabbitmq.Deps{Log: log})
+			return err
+		})
+		if err != nil {
+			return fail(err)
+		}
+		c.closers = append(c.closers, func() { _ = c.Publisher.Close() })
+	}
+	return c, nil
+}
+
+// Close releases all backends (in reverse order of opening).
+func (c *Container) Close() {
+	for i := len(c.closers) - 1; i >= 0; i-- {
+		c.closers[i]()
+	}
+	c.closers = nil
+}
+
+func retry(ctx context.Context, log *zap.SugaredLogger, what string, timeout time.Duration, fn func(context.Context) error) error {
 	deadline := time.Now().Add(timeout)
 	delay := time.Second
 	for {
@@ -43,61 +164,94 @@ func retry(ctx context.Context, what string, timeout time.Duration, fn func(cont
 		if time.Now().Add(delay).After(deadline) || ctx.Err() != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
-		slog.Warn("waiting for dependency", "what", what, "err", err, "retry_in", delay.String())
+		log.Warnw("waiting for dependency", "what", what, "err", err, "retry_in", delay.String())
 		select {
 		case <-time.After(delay):
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		if delay < 8*time.Second {
-			delay *= 2
-		}
+		delay = min(delay*2, 8*time.Second)
 	}
 }
 
-// Connect opens all backends, runs migrations, learns the model from the sidecar and makes sure the
-// bucket and the Qdrant collection exist with matching parameters.
-func Connect(ctx context.Context, cfg *config.Config) (*Deps, error) {
-	d := &Deps{Cfg: cfg}
-	const wait = 90 * time.Second
+// ---- service graph ----
 
-	if err := retry(ctx, "postgres", wait, func(ctx context.Context) (err error) {
-		d.DB, err = db.Connect(ctx, cfg.DatabaseURL)
-		return err
-	}); err != nil {
+// Auth builds the authentication service (needs WithPostgres).
+func (c *Container) Auth() (*auth.Service, error) {
+	a := c.Config.Auth
+	issuer, err := auth.NewIssuer([]byte(a.JWTSecret), auth.WithIssuer(a.Issuer), auth.WithAudience(a.Audience), auth.WithAccessTTL(a.AccessTTL))
+	if err != nil {
 		return nil, err
 	}
-	if err := d.DB.Migrate(ctx); err != nil {
-		return nil, err
-	}
+	return auth.NewService(auth.Deps{
+		Users: c.Store.Users(), Tokens: c.Store.RefreshTokens(), Hasher: auth.NewArgon2id(), Issuer: issuer, Log: c.Log,
+	}, auth.WithRefreshTTL(a.RefreshTTL))
+}
 
-	var err error
-	if d.Store, err = storage.New(storage.Options{
-		Endpoint: cfg.S3Endpoint, PublicEndpoint: cfg.S3PublicEndpoint, AccessKey: cfg.S3AccessKey,
-		SecretKey: cfg.S3SecretKey, Bucket: cfg.S3Bucket, Region: cfg.S3Region,
-		UseSSL: cfg.S3UseSSL, PublicUseSSL: cfg.S3PublicUseSSL,
-	}); err != nil {
-		return nil, err
-	}
-	if err := retry(ctx, "s3", wait, d.Store.EnsureBucket); err != nil {
-		return nil, err
-	}
+// Issuer returns the token verifier used by the HTTP middleware.
+func (c *Container) Issuer() (*auth.Issuer, error) {
+	a := c.Config.Auth
+	return auth.NewIssuer([]byte(a.JWTSecret), auth.WithIssuer(a.Issuer), auth.WithAudience(a.Audience), auth.WithAccessTTL(a.AccessTTL))
+}
 
-	if d.Embedder, err = embedding.New(cfg.EmbedderAddr); err != nil {
-		return nil, err
-	}
-	if err := retry(ctx, "embedder", 5*time.Minute, func(ctx context.Context) error { // model loading can be slow
-		info, err := d.Embedder.Info(ctx)
-		d.Model, d.Dim = info.Model, info.Dim
-		return err
-	}); err != nil {
-		return nil, err
-	}
+// Images builds the image use cases (needs WithPostgres, WithBlobStore, WithPublisher).
+func (c *Container) Images() *service.Images {
+	return service.NewImages(service.ImageDeps{Repo: c.Store.Images(), Blobs: c.Blobs, Queue: c.Publisher, Log: c.Log},
+		service.WithPresignTTL(c.Config.S3.PresignTTL), service.WithMaxUpload(c.Config.HTTP.MaxUploadBytes))
+}
 
-	d.Qdrant = qdrant.New(cfg.QdrantURL, cfg.QdrantCollection, cfg.QdrantAPIKey)
-	if err := retry(ctx, "qdrant", wait, func(ctx context.Context) error { return d.Qdrant.EnsureCollection(ctx, d.Dim) }); err != nil {
+// Search builds the search use case (needs WithPostgres, WithBlobStore, WithEmbedder).
+func (c *Container) Search() *service.Search {
+	return service.NewSearch(service.SearchDeps{
+		Embedder: c.Embedder, Vectors: c.Vectors, Images: c.Store.Images(), Blobs: c.Blobs, Log: c.Log, Model: c.Model,
+	}, service.WithSearchPresignTTL(c.Config.S3.PresignTTL), service.WithQueryCache(c.Config.Search.CacheSize, c.Config.Search.CacheTTL))
+}
+
+// Admin builds the operator use cases (needs WithPostgres, WithPublisher).
+func (c *Container) Admin() *service.Admin {
+	return &service.Admin{Repo: c.Store.Images(), Queue: c.Publisher}
+}
+
+// Indexer builds the batch indexer for the worker (needs WithPostgres, WithBlobStore, WithEmbedder).
+func (c *Container) Indexer() *worker.Indexer {
+	return worker.New(worker.Deps{Repo: c.Store.Images(), Blobs: c.Blobs, Embedder: c.Embedder, Vectors: c.Vectors, Log: c.Log},
+		c.Model, worker.WithMaxAttempts(c.Config.Worker.MaxAttempts))
+}
+
+// RESTServer builds the HTTP server with all use cases (needs every backend).
+func (c *Container) RESTServer(frontend fs.FS) (*rest.Server, error) {
+	authSvc, err := c.Auth()
+	if err != nil {
 		return nil, err
 	}
-	slog.Info("backends ready", "model", d.Model, "dim", d.Dim, "collection", cfg.QdrantCollection)
-	return d, nil
+	issuer, err := c.Issuer()
+	if err != nil {
+		return nil, err
+	}
+	cfg := c.Config
+	opts := []rest.Option{
+		rest.WithMaxUpload(cfg.HTTP.MaxUploadBytes),
+		rest.WithSecureCookies(cfg.Auth.CookieSecure),
+		rest.WithLoginRateLimit(cfg.Auth.LoginRatePerMin),
+		rest.WithCORSOrigins(cfg.HTTP.CORSOrigins...),
+		rest.WithTrustedProxies(cfg.HTTP.TrustedProxies...),
+		rest.WithTimeouts(cfg.HTTP.ReadHeaderTimeout, cfg.HTTP.ReadTimeout, cfg.HTTP.WriteTimeout, cfg.HTTP.IdleTimeout),
+		rest.WithShutdownTimeout(cfg.HTTP.ShutdownTimeout),
+		rest.WithImageOrigins(c.imageOrigin()),
+	}
+	return rest.New(rest.Deps{
+		Log: c.Log, Auth: authSvc, Tokens: issuer, Images: c.Images(), Search: c.Search(), Admin: c.Admin(),
+		Ready: c.Store.Ping, Frontend: frontend,
+	}, opts...)
+}
+
+// imageOrigin is the origin of the presigned image URLs, for the Content-Security-Policy.
+func (c *Container) imageOrigin() string {
+	endpoint, ssl := c.Config.PublicS3Endpoint()
+	scheme := "http"
+	if ssl {
+		scheme = "https"
+	}
+	u := url.URL{Scheme: scheme, Host: endpoint}
+	return u.String()
 }

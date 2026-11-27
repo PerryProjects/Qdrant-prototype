@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates the Go gRPC code from proto/embedder/v1/embedder.proto into internal/embedding/embedderpb.
+# Regenerates the Go gRPC code from proto/embedder/v1/embedder.proto into internal/infra/embedding/embedderpb.
 # The generated files are committed, so this is only needed after changing the .proto file.
 # (The Rust side regenerates its code in embedder/build.rs.)
 #
@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 protoc -I proto/embedder/v1 \
-  --go_out=internal/embedding/embedderpb --go_opt=paths=source_relative \
-  --go-grpc_out=internal/embedding/embedderpb --go-grpc_opt=paths=source_relative \
+  --go_out=internal/infra/embedding/embedderpb --go_opt=paths=source_relative \
+  --go-grpc_out=internal/infra/embedding/embedderpb --go-grpc_opt=paths=source_relative \
   proto/embedder/v1/embedder.proto
-echo "generated into internal/embedding/embedderpb"
+echo "generated into internal/infra/embedding/embedderpb"

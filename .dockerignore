@@ -1,0 +1,6 @@
+.git
+models
+embedder/target
+web/node_modules
+web/dist
+**/.env

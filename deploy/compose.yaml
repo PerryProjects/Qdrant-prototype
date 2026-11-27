@@ -4,9 +4,9 @@
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up --build
 name: image-search
 
-x-go-env: &go-env
-  DATABASE_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/images
-  AMQP_URL: amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+x-app-env: &app-env
+  POSTGRES_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/images
+  RABBITMQ_URL: amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/
   S3_ENDPOINT: minio:9000
   S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-localhost:9000}
   S3_ACCESS_KEY: ${S3_ACCESS_KEY}
@@ -15,34 +15,50 @@ x-go-env: &go-env
   QDRANT_URL: http://qdrant:6333
   QDRANT_COLLECTION: ${QDRANT_COLLECTION:-images}
   EMBEDDER_ADDR: embedder:8082
-  ADMIN_TOKEN: ${ADMIN_TOKEN}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
 
 services:
   api:
-    build: { context: .., dockerfile: deploy/Dockerfile.services }
-    command: ["api"]
-    environment: { <<: *go-env, HTTP_ADDR: ":8080" }
+    build: { context: .., dockerfile: deploy/Dockerfile, args: { VERSION: dev } }
+    image: imgsearch:dev
+    command: ["serve"]
+    environment:
+      <<: *app-env
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?set AUTH_JWT_SECRET (openssl rand -base64 48)}
+      HTTP_ADDR: 0.0.0.0:8080
+      # Plain HTTP on localhost: the refresh cookie cannot be "Secure" there. Set true behind TLS.
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+      AUTH_BOOTSTRAP_EMAIL: ${AUTH_BOOTSTRAP_EMAIL:-}
+      AUTH_BOOTSTRAP_PASSWORD: ${AUTH_BOOTSTRAP_PASSWORD:-}
     ports: ["127.0.0.1:8080:8080"]
     depends_on: [postgres, rabbitmq, minio, qdrant, embedder]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 40s
     restart: unless-stopped
 
   worker:
-    build: { context: .., dockerfile: deploy/Dockerfile.services }
+    image: imgsearch:dev
     command: ["worker"]
     environment:
-      <<: *go-env
+      <<: *app-env
       WORKER_BATCH_SIZE: ${WORKER_BATCH_SIZE:-8}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
-    depends_on: [postgres, rabbitmq, minio, qdrant, embedder]
+    depends_on: [api, postgres, rabbitmq, minio, qdrant, embedder]
     restart: unless-stopped
 
-  # One-off: register existing S3 objects and enqueue them.
-  #   docker compose -f deploy/compose.yaml --env-file deploy/.env run --rm import -prefix photos/
-  import:
-    build: { context: .., dockerfile: deploy/Dockerfile.services }
-    command: ["import"]
-    environment: *go-env
-    depends_on: [postgres, rabbitmq, minio, qdrant, embedder]
+  # One-off tools:
+  #   docker compose -f deploy/compose.yaml --env-file deploy/.env run --rm tools import --prefix photos/
+  #   docker compose -f deploy/compose.yaml --env-file deploy/.env run --rm tools user create --email me@example.com --role admin
+  tools:
+    image: imgsearch:dev
+    environment:
+      <<: *app-env
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?set AUTH_JWT_SECRET (openssl rand -base64 48)}
+    depends_on: [api]
     profiles: [tools]
 
   embedder:

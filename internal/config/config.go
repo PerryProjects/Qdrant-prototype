@@ -1,151 +1,176 @@
-// Package config reads the service configuration from environment variables.
+// Package config loads and validates the configuration with viper. Values come, in increasing
+// priority, from built-in defaults, an optional config file, environment variables and flags.
+//
+// Environment variables are the upper-cased key path with dots replaced by underscores, e.g.
+// `http.addr` -> HTTP_ADDR, `s3.public_endpoint` -> S3_PUBLIC_ENDPOINT.
 package config
 
 import (
+	"errors"
 	"fmt"
-	"os"
-	"strconv"
+	"net/url"
 	"strings"
 	"time"
 )
 
+// Config is the complete application configuration.
 type Config struct {
-	HTTPAddr    string
-	DatabaseURL string
-
-	S3Endpoint        string // host:port, used by API and worker
-	S3PublicEndpoint  string // host:port used in presigned URLs (what the *client* can reach); defaults to S3Endpoint
-	S3PublicUseSSL    bool
-	S3AccessKey       string
-	S3SecretKey       string
-	S3Bucket          string
-	S3Region          string
-	S3UseSSL          bool
-	PresignTTL        time.Duration
-	MaxUploadBytes    int64
-	QdrantURL         string
-	QdrantAPIKey      string
-	QdrantCollection  string
-	EmbedderAddr      string // host:port of the sidecar's gRPC endpoint
-	AMQPURL           string
-	WorkerConcurrency int           // batches processed in parallel
-	WorkerBatchSize   int           // max images per batch (one sidecar call, one Qdrant upsert)
-	WorkerBatchWait   time.Duration // wait for more jobs after the first one arrived
-	MaxAttempts       int
-	RetryDelay        time.Duration
-	// AdminToken enables and protects /admin/*. Empty disables the admin endpoints.
-	AdminToken string
+	Log      Log      `mapstructure:"log"`
+	HTTP     HTTP     `mapstructure:"http"`
+	Auth     Auth     `mapstructure:"auth"`
+	Postgres Postgres `mapstructure:"postgres"`
+	S3       S3       `mapstructure:"s3"`
+	Qdrant   Qdrant   `mapstructure:"qdrant"`
+	Embedder Embedder `mapstructure:"embedder"`
+	RabbitMQ RabbitMQ `mapstructure:"rabbitmq"`
+	Worker   Worker   `mapstructure:"worker"`
+	Search   Search   `mapstructure:"search"`
 }
 
-func get(key, def string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		return v
-	}
-	return def
+type Log struct {
+	Level  string `mapstructure:"level"`  // debug|info|warn|error
+	Format string `mapstructure:"format"` // json|console
 }
 
-func getInt(key string, def int) (int, error) {
-	v := get(key, "")
-	if v == "" {
-		return def, nil
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil {
-		return 0, fmt.Errorf("%s=%q: %w", key, v, err)
-	}
-	return n, nil
+type HTTP struct {
+	Addr              string        `mapstructure:"addr"`
+	ReadHeaderTimeout time.Duration `mapstructure:"read_header_timeout"`
+	ReadTimeout       time.Duration `mapstructure:"read_timeout"`
+	WriteTimeout      time.Duration `mapstructure:"write_timeout"`
+	IdleTimeout       time.Duration `mapstructure:"idle_timeout"`
+	ShutdownTimeout   time.Duration `mapstructure:"shutdown_timeout"`
+	MaxUploadBytes    int64         `mapstructure:"max_upload_bytes"`
+	CORSOrigins       []string      `mapstructure:"cors_origins"` // comma-separated in the environment
+	TrustedProxies    []string      `mapstructure:"trusted_proxies"`
 }
 
-func getBool(key string, def bool) (bool, error) {
-	v := get(key, "")
-	if v == "" {
-		return def, nil
-	}
-	b, err := strconv.ParseBool(v)
-	if err != nil {
-		return false, fmt.Errorf("%s=%q: %w", key, v, err)
-	}
-	return b, nil
+type Auth struct {
+	JWTSecret         string        `mapstructure:"jwt_secret"`
+	Issuer            string        `mapstructure:"issuer"`
+	Audience          string        `mapstructure:"audience"`
+	AccessTTL         time.Duration `mapstructure:"access_ttl"`
+	RefreshTTL        time.Duration `mapstructure:"refresh_ttl"`
+	CookieSecure      bool          `mapstructure:"cookie_secure"`
+	LoginRatePerMin   int           `mapstructure:"login_rate_per_min"` // per client IP; 0 disables
+	BootstrapEmail    string        `mapstructure:"bootstrap_email"`    // creates this admin on `serve` if no user exists
+	BootstrapPassword string        `mapstructure:"bootstrap_password"`
 }
 
-func getDuration(key string, def time.Duration) (time.Duration, error) {
-	v := get(key, "")
-	if v == "" {
-		return def, nil
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil {
-		return 0, fmt.Errorf("%s=%q: %w", key, v, err)
-	}
-	return d, nil
+type Postgres struct {
+	URL                string        `mapstructure:"url"`
+	MaxOpenConns       int           `mapstructure:"max_open_conns"`
+	MaxIdleConns       int           `mapstructure:"max_idle_conns"`
+	ConnMaxLifetime    time.Duration `mapstructure:"conn_max_lifetime"`
+	SlowQueryThreshold time.Duration `mapstructure:"slow_query_threshold"`
 }
 
-// Load reads and validates the configuration.
-func Load() (*Config, error) {
-	c := &Config{
-		HTTPAddr:         get("HTTP_ADDR", ":8080"),
-		DatabaseURL:      get("DATABASE_URL", ""),
-		S3Endpoint:       get("S3_ENDPOINT", ""),
-		S3PublicEndpoint: get("S3_PUBLIC_ENDPOINT", ""),
-		S3AccessKey:      get("S3_ACCESS_KEY", ""),
-		S3SecretKey:      get("S3_SECRET_KEY", ""),
-		S3Bucket:         get("S3_BUCKET", "images"),
-		S3Region:         get("S3_REGION", "us-east-1"),
-		QdrantURL:        strings.TrimRight(get("QDRANT_URL", "http://localhost:6333"), "/"),
-		QdrantAPIKey:     get("QDRANT_API_KEY", ""),
-		QdrantCollection: get("QDRANT_COLLECTION", "images"),
-		EmbedderAddr:     get("EMBEDDER_ADDR", "localhost:8082"),
-		AMQPURL:          get("AMQP_URL", ""),
-		AdminToken:       get("ADMIN_TOKEN", ""),
-	}
-	var err error
-	if c.S3UseSSL, err = getBool("S3_USE_SSL", false); err != nil {
-		return nil, err
-	}
-	if c.S3PublicUseSSL, err = getBool("S3_PUBLIC_USE_SSL", c.S3UseSSL); err != nil {
-		return nil, err
-	}
-	if c.PresignTTL, err = getDuration("PRESIGN_TTL", 15*time.Minute); err != nil {
-		return nil, err
-	}
-	if c.RetryDelay, err = getDuration("RETRY_DELAY", 30*time.Second); err != nil {
-		return nil, err
-	}
-	if c.WorkerBatchWait, err = getDuration("WORKER_BATCH_WAIT", 100*time.Millisecond); err != nil {
-		return nil, err
-	}
-	var maxUpload int
-	if maxUpload, err = getInt("MAX_UPLOAD_BYTES", 25<<20); err != nil {
-		return nil, err
-	}
-	c.MaxUploadBytes = int64(maxUpload)
-	if c.WorkerConcurrency, err = getInt("WORKER_CONCURRENCY", 2); err != nil {
-		return nil, err
-	}
-	if c.WorkerBatchSize, err = getInt("WORKER_BATCH_SIZE", 8); err != nil {
-		return nil, err
-	}
-	if c.MaxAttempts, err = getInt("MAX_ATTEMPTS", 5); err != nil {
-		return nil, err
-	}
-	if c.S3PublicEndpoint == "" {
-		c.S3PublicEndpoint = c.S3Endpoint
-	}
+type S3 struct {
+	Endpoint       string        `mapstructure:"endpoint"`        // host:port used for data transfer
+	PublicEndpoint string        `mapstructure:"public_endpoint"` // host:port clients can reach (presigned URLs); default: endpoint
+	PublicUseSSL   bool          `mapstructure:"public_use_ssl"`
+	AccessKey      string        `mapstructure:"access_key"`
+	SecretKey      string        `mapstructure:"secret_key"`
+	Bucket         string        `mapstructure:"bucket"`
+	Region         string        `mapstructure:"region"`
+	UseSSL         bool          `mapstructure:"use_ssl"`
+	PresignTTL     time.Duration `mapstructure:"presign_ttl"`
+}
 
-	var missing []string
-	for k, v := range map[string]string{
-		"DATABASE_URL": c.DatabaseURL, "S3_ENDPOINT": c.S3Endpoint, "S3_ACCESS_KEY": c.S3AccessKey,
-		"S3_SECRET_KEY": c.S3SecretKey, "AMQP_URL": c.AMQPURL,
-	} {
-		if v == "" {
-			missing = append(missing, k)
+type Qdrant struct {
+	URL        string `mapstructure:"url"`
+	APIKey     string `mapstructure:"api_key"`
+	Collection string `mapstructure:"collection"`
+}
+
+type Embedder struct {
+	Addr string `mapstructure:"addr"` // host:port of the sidecar's gRPC endpoint
+}
+
+type RabbitMQ struct {
+	URL string `mapstructure:"url"`
+}
+
+type Worker struct {
+	Concurrency int           `mapstructure:"concurrency"` // batches processed in parallel
+	BatchSize   int           `mapstructure:"batch_size"`
+	BatchWait   time.Duration `mapstructure:"batch_wait"`
+	MaxAttempts int           `mapstructure:"max_attempts"`
+	RetryDelay  time.Duration `mapstructure:"retry_delay"`
+}
+
+type Search struct {
+	CacheSize int           `mapstructure:"cache_size"` // cached query embeddings; 0 disables
+	CacheTTL  time.Duration `mapstructure:"cache_ttl"`
+}
+
+// Need names the backends a command uses; Validate only checks what is needed.
+type Need uint
+
+const (
+	NeedPostgres Need = 1 << iota
+	NeedS3
+	NeedQdrant
+	NeedEmbedder
+	NeedRabbitMQ
+	NeedAuth
+	NeedHTTP
+)
+
+// Validate checks the settings required for the given needs. All problems are reported together.
+func (c *Config) Validate(needs Need) error {
+	var errs []error
+	req := func(cond bool, key, why string) {
+		if !cond {
+			errs = append(errs, fmt.Errorf("%s: %s", key, why))
 		}
 	}
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))
+	if needs&NeedPostgres != 0 {
+		req(c.Postgres.URL != "", "postgres.url", "required (env POSTGRES_URL)")
+		req(c.Postgres.MaxOpenConns > 0, "postgres.max_open_conns", "must be > 0")
 	}
-	if c.WorkerConcurrency < 1 || c.WorkerBatchSize < 1 || c.WorkerBatchWait < 0 || c.MaxAttempts < 1 || c.PresignTTL <= 0 || c.MaxUploadBytes < 1 {
-		return nil, fmt.Errorf("WORKER_CONCURRENCY, WORKER_BATCH_SIZE, MAX_ATTEMPTS, PRESIGN_TTL and MAX_UPLOAD_BYTES must be positive")
+	if needs&NeedS3 != 0 {
+		req(c.S3.Endpoint != "", "s3.endpoint", "required (env S3_ENDPOINT)")
+		req(c.S3.AccessKey != "" && c.S3.SecretKey != "", "s3.access_key/secret_key", "required")
+		req(c.S3.Bucket != "", "s3.bucket", "required")
+		req(c.S3.PresignTTL > 0, "s3.presign_ttl", "must be > 0")
 	}
-	return c, nil
+	if needs&NeedQdrant != 0 {
+		req(validURL(c.Qdrant.URL), "qdrant.url", "must be an http(s) URL")
+		req(c.Qdrant.Collection != "", "qdrant.collection", "required")
+	}
+	if needs&NeedEmbedder != 0 {
+		req(c.Embedder.Addr != "", "embedder.addr", "required (host:port of the gRPC endpoint)")
+	}
+	if needs&NeedRabbitMQ != 0 {
+		req(c.RabbitMQ.URL != "", "rabbitmq.url", "required (env RABBITMQ_URL)")
+		req(c.Worker.Concurrency > 0 && c.Worker.BatchSize > 0 && c.Worker.MaxAttempts > 0, "worker.*", "concurrency, batch_size and max_attempts must be > 0")
+		req(c.Worker.BatchWait >= 0 && c.Worker.RetryDelay >= 0, "worker.*", "batch_wait and retry_delay must not be negative")
+	}
+	if needs&NeedAuth != 0 {
+		req(len(c.Auth.JWTSecret) >= 32, "auth.jwt_secret", "required, at least 32 bytes (env AUTH_JWT_SECRET); generate with `openssl rand -base64 48`")
+		req(c.Auth.Issuer != "" && c.Auth.Audience != "", "auth.issuer/audience", "required")
+		req(c.Auth.AccessTTL > 0 && c.Auth.RefreshTTL > c.Auth.AccessTTL, "auth.access_ttl/refresh_ttl", "access_ttl must be > 0 and shorter than refresh_ttl")
+		req((c.Auth.BootstrapEmail == "") == (c.Auth.BootstrapPassword == ""), "auth.bootstrap_email/bootstrap_password", "set both or neither")
+	}
+	if needs&NeedHTTP != 0 {
+		req(c.HTTP.Addr != "", "http.addr", "required")
+		req(c.HTTP.MaxUploadBytes > 0, "http.max_upload_bytes", "must be > 0")
+		for _, o := range c.HTTP.CORSOrigins {
+			req(validURL(o), "http.cors_origins", fmt.Sprintf("%q is not an origin like https://app.example.com", o))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func validURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// PublicS3Endpoint returns the endpoint to use in presigned URLs.
+func (c *Config) PublicS3Endpoint() (endpoint string, useSSL bool) {
+	if strings.TrimSpace(c.S3.PublicEndpoint) == "" {
+		return c.S3.Endpoint, c.S3.UseSSL
+	}
+	return c.S3.PublicEndpoint, c.S3.PublicUseSSL
 }

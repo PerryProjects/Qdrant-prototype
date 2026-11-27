@@ -1,0 +1,320 @@
+package service_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"image"
+	"image/png"
+	"io"
+	"iter"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
+	"github.com/perryprojects/qdrant-prototype/internal/logging"
+	"github.com/perryprojects/qdrant-prototype/internal/service"
+)
+
+// mem implements every collaborator of the services.
+type mem struct {
+	mu   sync.Mutex
+	rows map[uuid.UUID]domain.Image
+
+	blobs      map[string][]byte
+	putErr     error
+	insertErr  error
+	enqueueErr error
+	jobs       []job
+
+	hits       []qdrant.Hit
+	lastLimit  int
+	lastModel  string
+	embedCalls atomic.Int32
+	embedErr   error
+	embedModel string
+}
+
+type job struct {
+	id    uuid.UUID
+	force bool
+}
+
+func newMem() *mem { return &mem{rows: map[uuid.UUID]domain.Image{}, blobs: map[string][]byte{}} }
+
+func (m *mem) Insert(_ context.Context, im domain.Image) error {
+	if m.insertErr != nil {
+		return m.insertErr
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	im.Status = domain.StatusPending
+	m.rows[im.ID] = im
+	return nil
+}
+func (m *mem) Get(_ context.Context, id uuid.UUID) (domain.Image, error) {
+	if im, ok := m.rows[id]; ok {
+		return im, nil
+	}
+	return domain.Image{}, domain.NewError(domain.KindNotFound, "not_found", "image not found")
+}
+func (m *mem) GetMany(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]domain.Image, error) {
+	out := map[uuid.UUID]domain.Image{}
+	for _, id := range ids {
+		if im, ok := m.rows[id]; ok {
+			out[id] = im
+		}
+	}
+	return out, nil
+}
+func (m *mem) List(context.Context, int, string) ([]domain.Image, string, error) {
+	var out []domain.Image
+	for _, im := range m.rows {
+		out = append(out, im)
+	}
+	return out, "next-cursor", nil
+}
+func (m *mem) IDs(_ context.Context, onlyUnindexed bool) iter.Seq2[uuid.UUID, error] {
+	return func(yield func(uuid.UUID, error) bool) {
+		for id, im := range m.rows {
+			if onlyUnindexed && im.Status == domain.StatusIndexed {
+				continue
+			}
+			if !yield(id, nil) {
+				return
+			}
+		}
+	}
+}
+func (m *mem) Stats(context.Context) (map[domain.ImageStatus]int, error) {
+	return map[domain.ImageStatus]int{domain.StatusPending: len(m.rows)}, nil
+}
+func (m *mem) Put(_ context.Context, key string, r io.Reader, size int64, _ string) error {
+	if m.putErr != nil {
+		return m.putErr
+	}
+	b, _ := io.ReadAll(r)
+	if int64(len(b)) != size {
+		return errors.New("size mismatch: the full content must be streamed")
+	}
+	m.blobs[key] = b
+	return nil
+}
+func (m *mem) PresignGet(_ context.Context, key string, _ time.Duration) (string, error) {
+	return "https://s3.example/" + key + "?sig=x", nil
+}
+func (m *mem) EnqueueImage(_ context.Context, id uuid.UUID, force bool) error {
+	if m.enqueueErr != nil {
+		return m.enqueueErr
+	}
+	m.jobs = append(m.jobs, job{id, force})
+	return nil
+}
+func (m *mem) EmbedText(context.Context, string) (embedding.Result, error) {
+	m.embedCalls.Add(1)
+	if m.embedErr != nil {
+		return embedding.Result{}, m.embedErr
+	}
+	model := m.embedModel
+	if model == "" {
+		model = "m1"
+	}
+	return embedding.Result{Model: model, Dim: 2, Embedding: []float32{1, 0}}, nil
+}
+func (m *mem) Search(_ context.Context, _ []float32, limit int, model string) ([]qdrant.Hit, error) {
+	m.lastLimit, m.lastModel = limit, model
+	return m.hits, nil
+}
+
+func pngBytes() []byte {
+	var b bytes.Buffer
+	_ = png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	return b.Bytes()
+}
+
+func imageService(m *mem, opts ...service.ImageOption) *service.Images {
+	return service.NewImages(service.ImageDeps{Repo: m, Blobs: m, Queue: m, Log: logging.Nop()}, opts...)
+}
+
+func upload(t *testing.T, s *service.Images, data []byte) (service.UploadResult, error) {
+	t.Helper()
+	return s.Upload(context.Background(), service.UploadInput{OwnerID: uuid.New(), Filename: "cat.png", Size: int64(len(data)), Content: bytes.NewReader(data)})
+}
+
+func TestUploadStreamsRecordsAndEnqueues(t *testing.T) {
+	m := newMem()
+	data := pngBytes()
+	owner := uuid.New()
+	res, err := imageService(m).Upload(context.Background(), service.UploadInput{OwnerID: owner, Filename: "cat.png", Size: int64(len(data)), Content: bytes.NewReader(data)})
+	if err != nil || !res.Queued {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	row := m.rows[res.ID]
+	if row.ContentType != "image/png" || row.S3Key != "images/"+res.ID.String() || row.OwnerID == nil || *row.OwnerID != owner || row.SizeBytes != int64(len(data)) {
+		t.Fatalf("row: %+v", row)
+	}
+	if !bytes.Equal(m.blobs[row.S3Key], data) {
+		t.Fatal("the stored object must be the complete original (sniffing must not consume the stream)")
+	}
+	if len(m.jobs) != 1 || m.jobs[0].id != res.ID || m.jobs[0].force {
+		t.Fatalf("jobs: %+v", m.jobs)
+	}
+}
+
+func TestUploadRejections(t *testing.T) {
+	s := imageService(newMem(), service.WithMaxUpload(1024))
+	for name, tc := range map[string]struct {
+		data []byte
+		kind domain.Kind
+	}{
+		"not an image": {bytes.Repeat([]byte("<html>"), 10), domain.KindUnsupported},
+		"too large":    {append(pngBytes(), make([]byte, 2048)...), domain.KindTooLarge},
+		"empty":        {nil, domain.KindInvalid},
+	} {
+		if _, err := upload(t, s, tc.data); domain.KindOf(err) != tc.kind {
+			t.Errorf("%s: kind %v, want %v (%v)", name, domain.KindOf(err), tc.kind, err)
+		}
+	}
+}
+
+func TestUploadFailureModes(t *testing.T) {
+	m := newMem()
+	m.putErr = errors.New("s3 down")
+	if _, err := upload(t, imageService(m), pngBytes()); domain.KindOf(err) != domain.KindUnavailable || len(m.rows) != 0 {
+		t.Fatalf("storage failure: %v rows=%d", err, len(m.rows))
+	}
+	m = newMem()
+	m.enqueueErr = errors.New("rabbit down")
+	res, err := upload(t, imageService(m), pngBytes())
+	if err != nil || res.Queued || len(m.rows) != 1 {
+		t.Fatalf("queue outage must not fail the upload: %+v %v rows=%d", res, err, len(m.rows))
+	}
+}
+
+func TestListAndGetAddPresignedURLs(t *testing.T) {
+	m := newMem()
+	res, _ := upload(t, imageService(m), pngBytes())
+	s := imageService(m)
+	v, err := s.Get(context.Background(), res.ID)
+	if err != nil || v.URL == "" || v.ID != res.ID {
+		t.Fatalf("%+v %v", v, err)
+	}
+	items, next, err := s.List(context.Background(), 10, "")
+	if err != nil || len(items) != 1 || items[0].URL == "" || next != "next-cursor" {
+		t.Fatalf("%+v %q %v", items, next, err)
+	}
+	if _, err := s.Get(context.Background(), uuid.New()); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unknown id: %v", err)
+	}
+}
+
+func hit(id uuid.UUID, score float32) qdrant.Hit {
+	h := qdrant.Hit{ID: id.String(), Score: score}
+	h.Payload.ImageID, h.Payload.Model = id.String(), "m1"
+	return h
+}
+
+func searchService(m *mem, opts ...service.SearchOption) *service.Search {
+	return service.NewSearch(service.SearchDeps{Embedder: m, Vectors: m, Images: m, Blobs: m, Log: logging.Nop(), Model: "m1"}, opts...)
+}
+
+func TestSearchKeepsRankingSkipsOrphans(t *testing.T) {
+	m := newMem()
+	a, b, orphan := uuid.New(), uuid.New(), uuid.New()
+	m.rows[a] = domain.Image{ID: a, S3Key: "images/a", Filename: "a.jpg"}
+	m.rows[b] = domain.Image{ID: b, S3Key: "images/b", Filename: "b.jpg"}
+	m.hits = []qdrant.Hit{hit(b, 0.9), hit(orphan, 0.8), hit(a, 0.5)}
+
+	res, err := searchService(m).Search(context.Background(), "  hund am strand ", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Query != "hund am strand" || res.Model != "m1" || len(res.Hits) != 2 || res.Hits[0].ID != b || res.Hits[1].ID != a {
+		t.Fatalf("%+v", res)
+	}
+	if res.Hits[0].Score != 0.9 || res.Hits[0].URL == "" {
+		t.Fatalf("score/url: %+v", res.Hits[0])
+	}
+	if m.lastLimit != 5 || m.lastModel != "m1" {
+		t.Fatalf("vector store called with limit=%d model=%q", m.lastLimit, m.lastModel)
+	}
+}
+
+func TestSearchValidationAndUpstreamFailures(t *testing.T) {
+	m := newMem()
+	s := searchService(m)
+	for name, tc := range map[string]struct {
+		q     string
+		limit int
+	}{"empty": {" ", 5}, "long": {string(make([]rune, 501)), 5}, "limit 0": {"x", 0}, "limit 51": {"x", 51}} {
+		if _, err := s.Search(context.Background(), tc.q, tc.limit); domain.KindOf(err) != domain.KindInvalid {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	m.embedErr = errors.New("sidecar down")
+	if _, err := s.Search(context.Background(), "x", 5); domain.KindOf(err) != domain.KindUnavailable {
+		t.Errorf("embedder down: %v", err)
+	}
+	m.embedErr = embedding.ErrInvalidInput
+	if _, err := s.Search(context.Background(), "x", 5); domain.KindOf(err) != domain.KindInvalid {
+		t.Errorf("rejected query: %v", err)
+	}
+	m.embedErr, m.embedModel = nil, "other-model"
+	if _, err := s.Search(context.Background(), "x", 5); domain.KindOf(err) != domain.KindUnavailable {
+		t.Errorf("model changed: %v", err)
+	}
+}
+
+func TestQueryCacheSkipsTheSidecar(t *testing.T) {
+	m := newMem()
+	s := searchService(m, service.WithQueryCache(16, time.Minute))
+	for _, q := range []string{"hund am strand", "hund   am strand", " hund am strand "} {
+		if _, err := s.Search(context.Background(), q, 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := m.embedCalls.Load(); n != 1 {
+		t.Fatalf("whitespace variants of one query must share one embedding, sidecar called %d times", n)
+	}
+	if _, _ = s.Search(context.Background(), "katze", 3); m.embedCalls.Load() != 2 {
+		t.Fatal("a different query must be embedded")
+	}
+	// without a cache every search embeds
+	m2 := newMem()
+	s2 := searchService(m2)
+	_, _ = s2.Search(context.Background(), "x", 3)
+	_, _ = s2.Search(context.Background(), "x", 3)
+	if m2.embedCalls.Load() != 2 {
+		t.Fatal("no cache configured: every search must embed")
+	}
+}
+
+func TestReindexScopes(t *testing.T) {
+	m := newMem()
+	pending, indexed := uuid.New(), uuid.New()
+	m.rows[pending] = domain.Image{ID: pending, Status: domain.StatusPending}
+	m.rows[indexed] = domain.Image{ID: indexed, Status: domain.StatusIndexed}
+	admin := &service.Admin{Repo: m, Queue: m}
+
+	n, err := admin.Reindex(context.Background(), service.ScopeUnindexed)
+	if err != nil || n != 1 || m.jobs[0].id != pending || m.jobs[0].force {
+		t.Fatalf("unindexed: n=%d %v jobs=%+v", n, err, m.jobs)
+	}
+	m.jobs = nil
+	n, err = admin.Reindex(context.Background(), service.ScopeAll)
+	if err != nil || n != 2 || !m.jobs[0].force || !m.jobs[1].force {
+		t.Fatalf("all: n=%d %v jobs=%+v", n, err, m.jobs)
+	}
+	if _, err := admin.Reindex(context.Background(), "bogus"); domain.KindOf(err) != domain.KindInvalid {
+		t.Fatalf("bad scope: %v", err)
+	}
+	m.enqueueErr = errors.New("rabbit down")
+	if _, err := admin.Reindex(context.Background(), service.ScopeAll); domain.KindOf(err) != domain.KindUnavailable {
+		t.Fatalf("queue down: %v", err)
+	}
+}

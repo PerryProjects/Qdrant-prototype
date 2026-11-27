@@ -10,3 +10,4 @@ models/*
 # Go
 /bin/
 *.test
+/imgsearch

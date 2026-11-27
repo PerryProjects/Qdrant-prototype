@@ -1,0 +1,206 @@
+package embedding_test
+
+import (
+	"context"
+	"errors"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
+	pb "github.com/perryprojects/qdrant-prototype/internal/infra/embedding/embedderpb"
+)
+
+// fakeSidecar implements the Embedder service. Behaviour is driven by the input content:
+//
+//	"bad"      -> invalid_input for that item
+//	"boom"     -> whole call fails with INTERNAL
+//	"busy"     -> whole call fails with RESOURCE_EXHAUSTED
+//	"swap"     -> response carries another model name
+//	"short"    -> returns a vector with the wrong length
+type fakeSidecar struct {
+	pb.UnimplementedEmbedderServer
+	mu       sync.Mutex
+	requests []int // number of items per request
+	maxItems uint32
+	maxBytes uint64
+}
+
+func (f *fakeSidecar) GetInfo(context.Context, *pb.InfoRequest) (*pb.InfoResponse, error) {
+	return &pb.InfoResponse{Model: "m", Dim: 2, Device: "cpu", MaxImageBatch: 16, MaxTextBatch: 16,
+		MaxRequestItems: f.maxItems, MaxRequestBytes: f.maxBytes}, nil
+}
+
+func (f *fakeSidecar) answer(inputs []string) (*pb.EmbedResponse, error) {
+	f.mu.Lock()
+	f.requests = append(f.requests, len(inputs))
+	f.mu.Unlock()
+	resp := &pb.EmbedResponse{Model: "m", Dim: 2}
+	for _, in := range inputs {
+		switch in {
+		case "boom":
+			return nil, status.Error(codes.Internal, "embedding failed")
+		case "busy":
+			return nil, status.Error(codes.ResourceExhausted, "queue full")
+		case "swap":
+			resp.Model = "other"
+		}
+		var r pb.ItemResult
+		switch in {
+		case "bad":
+			r.Outcome = &pb.ItemResult_InvalidInput{InvalidInput: "cannot decode image"}
+		case "short":
+			r.Outcome = &pb.ItemResult_Embedding{Embedding: &pb.Embedding{Values: []float32{1}}}
+		default:
+			r.Outcome = &pb.ItemResult_Embedding{Embedding: &pb.Embedding{Values: []float32{float32(len(in)), 1}}}
+		}
+		resp.Results = append(resp.Results, &r)
+	}
+	return resp, nil
+}
+
+func (f *fakeSidecar) EmbedTexts(_ context.Context, r *pb.EmbedTextsRequest) (*pb.EmbedResponse, error) {
+	if len(r.Texts) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "empty batch")
+	}
+	return f.answer(r.Texts)
+}
+
+func (f *fakeSidecar) EmbedImages(_ context.Context, r *pb.EmbedImagesRequest) (*pb.EmbedResponse, error) {
+	in := make([]string, len(r.Images))
+	for i, b := range r.Images {
+		in[i] = string(b)
+	}
+	return f.answer(in)
+}
+
+func start(t *testing.T, f *fakeSidecar) *embedding.Client {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	pb.RegisterEmbedderServer(srv, f)
+	go srv.Serve(lis) //nolint:errcheck
+	t.Cleanup(srv.Stop)
+	c, err := embedding.New(lis.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+func TestInfoAndSingles(t *testing.T) {
+	c := start(t, &fakeSidecar{maxItems: 64, maxBytes: 128 << 20})
+	ctx := context.Background()
+	info, err := c.Info(ctx)
+	if err != nil || info.Model != "m" || info.Dim != 2 || info.MaxImageBatch != 16 || info.MaxRequestItems != 64 {
+		t.Fatalf("info = %+v, %v", info, err)
+	}
+	r, err := c.EmbedText(ctx, "hallo")
+	if err != nil || r.Model != "m" || r.Dim != 2 || len(r.Embedding) != 2 || r.Embedding[0] != 5 {
+		t.Fatalf("text = %+v, %v", r, err)
+	}
+	r, err = c.EmbedImage(ctx, []byte("abc"))
+	if err != nil || r.Embedding[0] != 3 {
+		t.Fatalf("image = %+v, %v", r, err)
+	}
+}
+
+func TestBatchKeepsOrderAndReportsItemErrors(t *testing.T) {
+	f := &fakeSidecar{}
+	c := start(t, f)
+	b, err := c.EmbedImages(context.Background(), [][]byte{[]byte("a"), []byte("bad"), []byte("ccc")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Items) != 3 || b.Model != "m" || b.Dim != 2 {
+		t.Fatalf("batch = %+v", b)
+	}
+	if b.Items[0].Embedding[0] != 1 || b.Items[2].Embedding[0] != 3 {
+		t.Fatalf("order not kept: %+v", b.Items)
+	}
+	if !errors.Is(b.Items[1].Err, embedding.ErrInvalidInput) || !strings.Contains(b.Items[1].Err.Error(), "cannot decode image") {
+		t.Fatalf("item 1 error = %v", b.Items[1].Err)
+	}
+	if len(f.requests) != 1 || f.requests[0] != 3 {
+		t.Fatalf("expected ONE request with 3 items, got %v", f.requests)
+	}
+	// The single-item helper turns an invalid item into an error.
+	if _, err := c.EmbedImage(context.Background(), []byte("bad")); !errors.Is(err, embedding.ErrInvalidInput) {
+		t.Fatalf("want ErrInvalidInput, got %v", err)
+	}
+}
+
+func TestErrorClassification(t *testing.T) {
+	c := start(t, &fakeSidecar{})
+	ctx := context.Background()
+	for _, in := range []string{"boom", "busy"} {
+		_, err := c.EmbedImage(ctx, []byte(in))
+		if err == nil || errors.Is(err, embedding.ErrInvalidInput) {
+			t.Errorf("%s must be a transient error, got %v", in, err)
+		}
+	}
+	if _, err := c.EmbedImage(ctx, []byte("short")); err == nil || errors.Is(err, embedding.ErrInvalidInput) {
+		t.Errorf("wrong-length vector must be rejected as a (transient) protocol error, got %v", err)
+	}
+	// Request-level INVALID_ARGUMENT is permanent.
+	if _, err := c.EmbedTexts(ctx, []string{}); err == nil {
+		t.Error("empty batch must be rejected client-side")
+	}
+}
+
+func TestUnreachableSidecar(t *testing.T) {
+	c, err := embedding.New("127.0.0.1:1") // nothing listens here
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.EmbedText(context.Background(), "x"); err == nil || errors.Is(err, embedding.ErrInvalidInput) {
+		t.Fatalf("connection failure must be transient, got %v", err)
+	}
+}
+
+func TestLargeBatchIsSplitByItemLimit(t *testing.T) {
+	f := &fakeSidecar{maxItems: 4, maxBytes: 128 << 20}
+	c := start(t, f)
+	ctx := context.Background()
+	if _, err := c.Info(ctx); err != nil { // learn the limits
+		t.Fatal(err)
+	}
+	texts := make([]string, 10)
+	for i := range texts {
+		texts[i] = strings.Repeat("x", i+1)
+	}
+	b, err := c.EmbedTexts(ctx, texts)
+	if err != nil || len(b.Items) != 10 {
+		t.Fatalf("%v, %d items", err, len(b.Items))
+	}
+	for i, it := range b.Items {
+		if it.Embedding[0] != float32(i+1) {
+			t.Fatalf("item %d out of order: %v", i, it.Embedding)
+		}
+	}
+	if got := f.requests; len(got) != 3 || got[0] != 4 || got[1] != 4 || got[2] != 2 {
+		t.Fatalf("requests = %v, want [4 4 2]", got)
+	}
+}
+
+func TestModelChangeInsideSplitBatchIsDetected(t *testing.T) {
+	f := &fakeSidecar{maxItems: 2, maxBytes: 128 << 20}
+	c := start(t, f)
+	if _, err := c.Info(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// The second chunk carries another model name: mixing them would corrupt the index.
+	if _, err := c.EmbedTexts(context.Background(), []string{"a", "b", "swap", "d"}); err == nil || !strings.Contains(err.Error(), "model changed") {
+		t.Fatalf("want model-changed error, got %v", err)
+	}
+}
