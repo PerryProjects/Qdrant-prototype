@@ -1,0 +1,14 @@
+# Traefik dynamic configuration (file provider, reloaded on change). The file provider is used on purpose:
+# the Docker provider would need the Docker socket inside the proxy container, which is root on the host.
+http:
+  routers:
+    app:
+      rule: PathPrefix(`/`)
+      entryPoints: [web]
+      service: app
+
+  services:
+    app:
+      loadBalancer:
+        servers:
+          - url: http://api:8080

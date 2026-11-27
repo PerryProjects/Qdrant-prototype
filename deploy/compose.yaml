@@ -1,4 +1,5 @@
-# Local development stack. Run from the repository root:
+# Local development stack. Traefik is the only public entry point (plain HTTP on 127.0.0.1:8080; add an
+# HTTPS entrypoint and set AUTH_COOKIE_SECURE=true for anything beyond local use). Run from the repository root:
 #   cp deploy/.env.example deploy/.env      (adjust MODEL_* if needed)
 #   scripts/download-model.sh               (fills ./models)
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up --build
@@ -18,6 +19,30 @@ x-app-env: &app-env
   LOG_LEVEL: ${LOG_LEVEL:-info}
 
 services:
+  traefik:
+    image: traefik:v3.8.0
+    command:
+      - --global.checkNewVersion=false
+      - --global.sendAnonymousUsage=false
+      - --entrypoints.web.address=:80
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
+      - --ping=true # health endpoint for the healthcheck below (internal port only)
+      - --accesslog=true
+    ports: ["127.0.0.1:${HTTP_PORT:-8080}:80"]
+    volumes: ["./traefik:/etc/traefik/dynamic:ro"]
+    networks:
+      default:
+        ipv4_address: 172.30.77.2 # fixed, so the API can trust exactly this proxy (see HTTP_TRUSTED_PROXIES)
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
   # One-shot: applies db/migrations with Atlas, then exits. api, worker and tools wait for it.
   migrate:
     build: { context: .., dockerfile: deploy/Dockerfile.migrate }
@@ -34,11 +59,14 @@ services:
       <<: *app-env
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?set AUTH_JWT_SECRET (openssl rand -base64 48)}
       HTTP_ADDR: 0.0.0.0:8080
+      # Trust X-Forwarded-For only from Traefik; it replaces any value a client sends. Without this the
+      # per-IP login rate limit would count every client as the proxy.
+      HTTP_TRUSTED_PROXIES: 172.30.77.2/32
       # Plain HTTP on localhost: the refresh cookie cannot be "Secure" there. Set true behind TLS.
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
       AUTH_BOOTSTRAP_EMAIL: ${AUTH_BOOTSTRAP_EMAIL:-}
       AUTH_BOOTSTRAP_PASSWORD: ${AUTH_BOOTSTRAP_PASSWORD:-}
-    ports: ["127.0.0.1:8080:8080"]
+    expose: ["8080"] # reachable through Traefik only
     depends_on:
       migrate: { condition: service_completed_successfully }
       rabbitmq: { condition: service_started }
@@ -137,5 +165,11 @@ services:
     volumes: ["minio:/data"]
     ports: ["127.0.0.1:9000:9000"]
     restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.77.0/24 # change if it collides with a network on your machine (and HTTP_TRUSTED_PROXIES)
 
 volumes: { qdrant: {}, pgdata: {}, rabbitmq: {}, minio: {} }
