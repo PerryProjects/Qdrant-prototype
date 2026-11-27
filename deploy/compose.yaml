@@ -14,7 +14,7 @@ x-go-env: &go-env
   S3_BUCKET: images
   QDRANT_URL: http://qdrant:6333
   QDRANT_COLLECTION: ${QDRANT_COLLECTION:-images}
-  EMBEDDER_URL: http://embedder:8081
+  EMBEDDER_ADDR: embedder:8082
   ADMIN_TOKEN: ${ADMIN_TOKEN}
 
 services:
@@ -29,7 +29,10 @@ services:
   worker:
     build: { context: .., dockerfile: deploy/Dockerfile.services }
     command: ["worker"]
-    environment: *go-env
+    environment:
+      <<: *go-env
+      WORKER_BATCH_SIZE: ${WORKER_BATCH_SIZE:-8}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
     depends_on: [postgres, rabbitmq, minio, qdrant, embedder]
     restart: unless-stopped
 
@@ -51,6 +54,8 @@ services:
       TOKENIZER_FILE: ${TOKENIZER_FILE:-tokenizer.json}
       IMAGE_SIZE: ${IMAGE_SIZE:-224}
       TEXT_MAX_LEN: ${TEXT_MAX_LEN:-64}
+      MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-16}
+      BATCH_MAX_WAIT_MS: ${BATCH_MAX_WAIT_MS:-5}
     volumes: ["../models:/models:ro"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]

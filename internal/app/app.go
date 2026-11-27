@@ -83,7 +83,9 @@ func Connect(ctx context.Context, cfg *config.Config) (*Deps, error) {
 		return nil, err
 	}
 
-	d.Embedder = embedding.New(cfg.EmbedderURL)
+	if d.Embedder, err = embedding.New(cfg.EmbedderAddr); err != nil {
+		return nil, err
+	}
 	if err := retry(ctx, "embedder", 5*time.Minute, func(ctx context.Context) error { // model loading can be slow
 		info, err := d.Embedder.Info(ctx)
 		d.Model, d.Dim = info.Model, info.Dim

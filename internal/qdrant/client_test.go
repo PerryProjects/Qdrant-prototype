@@ -59,10 +59,10 @@ func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	must(c.Upsert(ctx, "00000000-0000-0000-0000-000000000001", []float32{1, 0, 0}, "m1"))
-	must(c.Upsert(ctx, "00000000-0000-0000-0000-000000000002", []float32{0.9, 0.1, 0}, "m1"))
-	must(c.Upsert(ctx, "00000000-0000-0000-0000-000000000003", []float32{0, 1, 0}, "m1"))
-	must(c.Upsert(ctx, "00000000-0000-0000-0000-000000000004", []float32{1, 0, 0}, "old-model"))
+	must(c.UpsertBatch(ctx, []qdrant.Point{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{1, 0, 0}, Model: "m1"}}))
+	must(c.UpsertBatch(ctx, []qdrant.Point{{ID: "00000000-0000-0000-0000-000000000002", Vector: []float32{0.9, 0.1, 0}, Model: "m1"}}))
+	must(c.UpsertBatch(ctx, []qdrant.Point{{ID: "00000000-0000-0000-0000-000000000003", Vector: []float32{0, 1, 0}, Model: "m1"}}))
+	must(c.UpsertBatch(ctx, []qdrant.Point{{ID: "00000000-0000-0000-0000-000000000004", Vector: []float32{1, 0, 0}, Model: "old-model"}}))
 
 	hits, err := c.Search(ctx, []float32{1, 0, 0}, 2, "m1")
 	must(err)
@@ -81,7 +81,7 @@ func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 		}
 	}
 	// Upsert is idempotent per image ID.
-	must(c.Upsert(ctx, "00000000-0000-0000-0000-000000000001", []float32{0, 0, 1}, "m1"))
+	must(c.UpsertBatch(ctx, []qdrant.Point{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{0, 0, 1}, Model: "m1"}}))
 	if n := f.Points("imgs"); n != 4 {
 		t.Fatalf("points = %d, want 4 (overwrite, not insert)", n)
 	}
@@ -93,5 +93,30 @@ func TestErrorsAreSurfaced(t *testing.T) {
 	c := qdrant.New(f.URL, "missing", "")
 	if _, err := c.Search(context.Background(), []float32{1}, 1, "m"); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("want HTTP 404 error, got %v", err)
+	}
+}
+
+func TestUpsertBatchIsOneRequest(t *testing.T) {
+	f := qdranttest.New()
+	defer f.Close()
+	c := qdrant.New(f.URL, "imgs", "")
+	ctx := context.Background()
+	if err := c.EnsureCollection(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.Requests)
+	pts := []qdrant.Point{
+		{ID: "00000000-0000-0000-0000-00000000000a", Vector: []float32{1, 0}, Model: "m"},
+		{ID: "00000000-0000-0000-0000-00000000000b", Vector: []float32{0, 1}, Model: "m"},
+		{ID: "00000000-0000-0000-0000-00000000000c", Vector: []float32{1, 1}, Model: "m"},
+	}
+	if err := c.UpsertBatch(ctx, pts); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.Requests) - before; n != 1 || f.Points("imgs") != 3 {
+		t.Fatalf("%d requests for 3 points, %d stored; want 1 request", n, f.Points("imgs"))
+	}
+	if err := c.UpsertBatch(ctx, nil); err != nil || len(f.Requests)-before != 1 {
+		t.Fatalf("empty batch must be a no-op: %v", err)
 	}
 }

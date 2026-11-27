@@ -11,7 +11,10 @@ pub enum Device {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// HTTP: health, info and single-item debug endpoints.
     pub listen_addr: String,
+    /// gRPC: the API used by the Go services.
+    pub grpc_addr: String,
     pub model_name: String,
     pub vision_model: PathBuf,
     pub text_model: PathBuf,
@@ -32,6 +35,14 @@ pub struct Config {
     pub cuda_device_id: i32,
     pub intra_threads: usize,
     pub max_image_bytes: usize,
+    /// Upper bound of items per ONNX Runtime call; concurrent requests are coalesced up to this size.
+    /// 1 disables batching.
+    pub max_batch_size: usize,
+    /// How long the batcher waits for more items after the first one arrived (milliseconds).
+    pub batch_max_wait_ms: u64,
+    /// Limits for one gRPC request.
+    pub max_request_items: usize,
+    pub max_request_bytes: usize,
 }
 
 fn env_opt(key: &str) -> Option<String> {
@@ -82,12 +93,17 @@ impl Config {
         if image_size == 0 {
             bail!("IMAGE_SIZE must be > 0");
         }
+        let max_batch_size: usize = parse_env("MAX_BATCH_SIZE", 16)?;
+        if max_batch_size == 0 {
+            bail!("MAX_BATCH_SIZE must be >= 1 (1 disables batching)");
+        }
         let text_max_len: usize = parse_env("TEXT_MAX_LEN", 64)?;
         if text_max_len == 0 {
             bail!("TEXT_MAX_LEN must be > 0");
         }
         Ok(Self {
             listen_addr: env_or("LISTEN_ADDR", "0.0.0.0:8081"),
+            grpc_addr: env_or("GRPC_ADDR", "0.0.0.0:8082"),
             model_name: env_or("MODEL_NAME", "siglip2-base-patch16-224"),
             vision_model: model_dir.join(env_or("VISION_MODEL_FILE", "vision_model.onnx")),
             text_model: model_dir.join(env_or("TEXT_MODEL_FILE", "text_model.onnx")),
@@ -107,6 +123,10 @@ impl Config {
             cuda_device_id: parse_env("CUDA_DEVICE_ID", 0)?,
             intra_threads: parse_env("INTRA_THREADS", 0)?,
             max_image_bytes: parse_env("MAX_IMAGE_BYTES", 25 * 1024 * 1024)?,
+            max_batch_size: parse_env("MAX_BATCH_SIZE", 16)?,
+            batch_max_wait_ms: parse_env("BATCH_MAX_WAIT_MS", 5)?,
+            max_request_items: parse_env("MAX_REQUEST_ITEMS", 64)?,
+            max_request_bytes: parse_env("MAX_REQUEST_BYTES", 128 * 1024 * 1024)?,
         })
     }
 }

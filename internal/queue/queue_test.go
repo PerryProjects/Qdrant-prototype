@@ -2,6 +2,7 @@ package queue_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -42,11 +43,15 @@ func setup(t *testing.T) (string, *amqp.Channel) {
 }
 
 // run starts a consumer and returns a stop function.
-func run(t *testing.T, url string, h queue.Handler) func() {
+func run(t *testing.T, url string, h queue.BatchHandler) func() {
+	return runOpt(t, url, queue.Options{BatchSize: 1, BatchWait: time.Millisecond, Concurrency: 2, RetryDelay: retryDelay}, h)
+}
+
+func runOpt(t *testing.T, url string, opt queue.Options, h queue.BatchHandler) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- queue.Consume(ctx, url, 2, retryDelay, h) }()
+	go func() { done <- queue.Consume(ctx, url, opt, h) }()
 	var once sync.Once
 	return func() { // idempotent: tests call it explicitly and via defer
 		once.Do(func() {
@@ -86,13 +91,13 @@ func TestDoneRetryAndAttemptCounting(t *testing.T) {
 	var attempts []int
 	var forced atomic.Bool
 	var calls atomic.Int32
-	stop := run(t, url, func(_ context.Context, j queue.Job, attempt int) queue.Outcome {
-		attempts = append(attempts, attempt)
-		forced.Store(j.Force)
+	stop := run(t, url, func(_ context.Context, items []queue.Item) []queue.Outcome {
+		attempts = append(attempts, items[0].Attempt)
+		forced.Store(items[0].Job.Force)
 		if calls.Add(1) < 3 {
-			return queue.Retry
+			return []queue.Outcome{queue.Retry}
 		}
-		return queue.Done
+		return []queue.Outcome{queue.Done}
 	})
 	defer stop()
 
@@ -114,9 +119,9 @@ func TestDeadLetter(t *testing.T) {
 	}
 	defer pub.Close()
 	var calls atomic.Int32
-	stop := run(t, url, func(_ context.Context, j queue.Job, _ int) queue.Outcome {
+	stop := run(t, url, func(_ context.Context, items []queue.Item) []queue.Outcome {
 		calls.Add(1)
-		return queue.Dead
+		return []queue.Outcome{queue.Dead}
 	})
 	defer stop()
 	if err := pub.Enqueue(context.Background(), queue.Job{ImageID: "img-dead"}); err != nil {
@@ -152,7 +157,97 @@ func TestEnqueueBeforeConsumerAndRestart(t *testing.T) {
 		}
 	}
 	var n atomic.Int32
-	stop := run(t, url, func(context.Context, queue.Job, int) queue.Outcome { n.Add(1); return queue.Done })
+	stop := run(t, url, func(_ context.Context, items []queue.Item) []queue.Outcome {
+		n.Add(int32(len(items)))
+		return make([]queue.Outcome, len(items)) // all Done
+	})
 	waitFor(t, "5 messages", func() bool { return n.Load() == 5 })
 	stop()
+}
+
+func TestBatchesAreFormedAndOutcomesAppliedPerItem(t *testing.T) {
+	url, ch := setup(t)
+	pub, err := queue.NewPublisher(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Close()
+	// Queue 10 jobs BEFORE the consumer starts, so batches fill up without waiting.
+	for i := 0; i < 10; i++ {
+		if err := pub.Enqueue(context.Background(), queue.Job{ImageID: fmt.Sprintf("img-%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var mu sync.Mutex
+	var sizes []int
+	seenDone := map[string]bool{}
+	stop := runOpt(t, url, queue.Options{BatchSize: 4, BatchWait: time.Second, Concurrency: 1, RetryDelay: retryDelay},
+		func(_ context.Context, items []queue.Item) []queue.Outcome {
+			mu.Lock()
+			defer mu.Unlock()
+			sizes = append(sizes, len(items))
+			out := make([]queue.Outcome, len(items))
+			for i, it := range items {
+				switch {
+				case it.Job.ImageID == "img-3":
+					out[i] = queue.Dead // one item of a batch goes dead ...
+				case it.Job.ImageID == "img-5" && it.Attempt == 1:
+					out[i] = queue.Retry // ... another is retried once ...
+				default:
+					out[i] = queue.Done // ... the rest succeed
+					seenDone[it.Job.ImageID] = true
+				}
+			}
+			return out
+		})
+	defer stop()
+
+	waitFor(t, "all jobs finished", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seenDone) == 9
+	})
+	stop()
+	mu.Lock()
+	defer mu.Unlock()
+	if sizes[0] != 4 || sizes[1] != 4 {
+		t.Fatalf("batch sizes %v: the first batches must be full (4)", sizes)
+	}
+	if q, err := ch.QueueInspect(queue.DeadQueue); err != nil || q.Messages != 1 {
+		t.Fatalf("dead queue: %+v %v, want exactly the img-3 job", q, err)
+	}
+	if q, _ := ch.QueueInspect(queue.WorkQueue); q.Messages != 0 {
+		t.Fatalf("work queue still has %d messages", q.Messages)
+	}
+}
+
+func TestPartialBatchIsDispatchedAfterBatchWait(t *testing.T) {
+	url, _ := setup(t)
+	pub, err := queue.NewPublisher(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Close()
+	got := make(chan int, 4)
+	stop := runOpt(t, url, queue.Options{BatchSize: 8, BatchWait: 150 * time.Millisecond, Concurrency: 1, RetryDelay: retryDelay},
+		func(_ context.Context, items []queue.Item) []queue.Outcome {
+			got <- len(items)
+			return make([]queue.Outcome, len(items))
+		})
+	defer stop()
+	start := time.Now()
+	for i := 0; i < 2; i++ {
+		if err := pub.Enqueue(context.Background(), queue.Job{ImageID: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case n := <-got:
+		if n != 2 || time.Since(start) < 100*time.Millisecond {
+			t.Fatalf("batch of %d after %v: a partial batch must wait for BatchWait", n, time.Since(start))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("partial batch was never dispatched")
+	}
 }

@@ -1,6 +1,6 @@
 // Package qdrant is a minimal client for the Qdrant REST API (query API, Qdrant >= 1.10).
 //
-// Only what the service needs: ensure collection, upsert one point, nearest-neighbour query.
+// Only what the service needs: ensure collection, batch upsert, nearest-neighbour query.
 // A point holds the vector plus a payload of {image_id, model}; the point ID is the image UUID,
 // which makes upserts idempotent.
 package qdrant
@@ -141,14 +141,27 @@ func (c *Client) EnsureCollection(ctx context.Context, dim int) error {
 	return nil
 }
 
-// Upsert stores (or overwrites) the vector for an image.
-func (c *Client) Upsert(ctx context.Context, imageID string, vector []float32, model string) error {
-	req := map[string]any{"points": []map[string]any{{
-		"id":      imageID,
-		"vector":  vector,
-		"payload": map[string]any{"image_id": imageID, "model": model},
-	}}}
-	return c.do(ctx, http.MethodPut, c.path("/points?wait=true"), req, nil)
+// Point is one vector to store; its ID is the image UUID.
+type Point struct {
+	ID     string
+	Vector []float32
+	Model  string
+}
+
+// UpsertBatch stores (or overwrites) the vectors in a single request.
+func (c *Client) UpsertBatch(ctx context.Context, points []Point) error {
+	if len(points) == 0 {
+		return nil
+	}
+	pts := make([]map[string]any, len(points))
+	for i, p := range points {
+		pts[i] = map[string]any{
+			"id":      p.ID,
+			"vector":  p.Vector,
+			"payload": map[string]any{"image_id": p.ID, "model": p.Model},
+		}
+	}
+	return c.do(ctx, http.MethodPut, c.path("/points?wait=true"), map[string]any{"points": pts}, nil)
 }
 
 // Search returns the nearest points, restricted to vectors produced by `model`.

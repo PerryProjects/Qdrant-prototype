@@ -35,11 +35,18 @@ func run() error {
 		return err
 	}
 	defer deps.DB.Close()
+	defer deps.Embedder.Close()
 
 	ix := &indexer.Indexer{
 		Repo: deps.DB, Blobs: deps.Store, Embedder: deps.Embedder, Vectors: deps.Qdrant,
 		Model: deps.Model, MaxAttempts: cfg.MaxAttempts,
 	}
-	slog.Info("worker started", "concurrency", cfg.WorkerConcurrency, "max_attempts", cfg.MaxAttempts)
-	return queue.Consume(ctx, cfg.AMQPURL, cfg.WorkerConcurrency, cfg.RetryDelay, ix.Handle)
+	slog.Info("worker started", "batch_size", cfg.WorkerBatchSize, "batch_wait", cfg.WorkerBatchWait.String(),
+		"concurrency", cfg.WorkerConcurrency, "max_attempts", cfg.MaxAttempts)
+	return queue.Consume(ctx, cfg.AMQPURL, queue.Options{
+		BatchSize:   cfg.WorkerBatchSize,
+		BatchWait:   cfg.WorkerBatchWait,
+		Concurrency: cfg.WorkerConcurrency,
+		RetryDelay:  cfg.RetryDelay,
+	}, ix.HandleBatch)
 }

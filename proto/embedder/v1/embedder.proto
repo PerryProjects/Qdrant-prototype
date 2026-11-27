@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package embedder.v1;
+
+option go_package = "github.com/perryprojects/qdrant-prototype/internal/embedding/embedderpb;embedderpb";
+
+// Embedding sidecar. Image and text towers come from the same model, so vectors are comparable.
+// All returned vectors are L2-normalized.
+service Embedder {
+  rpc GetInfo(InfoRequest) returns (InfoResponse);
+
+  // Results are returned in request order. A single bad item does not fail the batch: it is reported
+  // per item (ItemResult.invalid_input). Infrastructure problems fail the whole call with a gRPC status:
+  //   INVALID_ARGUMENT    empty batch, too many items (see InfoResponse.max_request_items)
+  //   RESOURCE_EXHAUSTED  sidecar overloaded, retry later
+  //   INTERNAL            inference failed
+  rpc EmbedImages(EmbedImagesRequest) returns (EmbedResponse);
+  rpc EmbedTexts(EmbedTextsRequest) returns (EmbedResponse);
+}
+
+message InfoRequest {}
+
+message InfoResponse {
+  string model = 1;
+  uint32 dim = 2;
+  string device = 3;
+  uint32 image_size = 4;
+  uint32 text_max_len = 5;
+  // Largest number of items the sidecar runs through ONNX Runtime in one call (1 = batching off or
+  // not supported by the exported model). Concurrent requests are coalesced up to this size.
+  uint32 max_image_batch = 6;
+  uint32 max_text_batch = 7;
+  uint32 max_request_items = 8;
+  uint64 max_request_bytes = 9;
+}
+
+message EmbedImagesRequest {
+  repeated bytes images = 1; // encoded image files (JPEG, PNG, WebP, GIF)
+}
+
+message EmbedTextsRequest {
+  repeated string texts = 1;
+}
+
+message EmbedResponse {
+  string model = 1;
+  uint32 dim = 2;
+  repeated ItemResult results = 3; // same length and order as the request
+}
+
+message ItemResult {
+  oneof outcome {
+    Embedding embedding = 1;
+    // Permanent: this item cannot be embedded (undecodable image, empty text, ...). Retrying will not help.
+    string invalid_input = 2;
+  }
+}
+
+message Embedding {
+  repeated float values = 1;
+}

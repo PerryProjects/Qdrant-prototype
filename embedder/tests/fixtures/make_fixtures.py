@@ -43,11 +43,12 @@ def vision():
     save(g, "vision_model.onnx")
 
 
-def text(with_mask):
+def text(with_mask, fixed_batch=False):
     vocab = 16
     table = nh.from_array(rng.normal(size=(vocab, DIM)).astype(np.float32), "table")
     nodes = [h.make_node("Gather", ["table", "input_ids"], ["emb"], axis=0)]  # [b, s, DIM]
-    inputs = [h.make_tensor_value_info("input_ids", T.INT64, ["batch", "seq"])]
+    # fixed_batch mimics exports with a static batch dimension of 1 (no dynamic batching possible).
+    inputs = [h.make_tensor_value_info("input_ids", T.INT64, [1 if fixed_batch else "batch", "seq"])]
     inits = [table]
     if with_mask:
         inputs.append(h.make_tensor_value_info("attention_mask", T.INT64, ["batch", "seq"]))
@@ -65,9 +66,9 @@ def text(with_mask):
         nodes.append(h.make_node("ReduceMean", ["emb"], ["pooler_output"], axes=[1], keepdims=0))
     g = h.make_graph(
         nodes, "text", inputs,
-        [h.make_tensor_value_info("pooler_output", T.FLOAT, ["batch", DIM])], inits,
+        [h.make_tensor_value_info("pooler_output", T.FLOAT, [1 if fixed_batch else "batch", DIM])], inits,
     )
-    save(g, "text_model_mask.onnx" if with_mask else "text_model.onnx")
+    save(g, "text_model_mask.onnx" if with_mask else ("text_model_fixed.onnx" if fixed_batch else "text_model.onnx"))
 
 
 def tokenizer():
@@ -81,5 +82,6 @@ def tokenizer():
 vision()
 text(False)
 text(True)
+text(False, fixed_batch=True)
 tokenizer()
 print("fixtures written")

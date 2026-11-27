@@ -15,8 +15,11 @@ RUN pip install --no-cache-dir "${ORT_PIP_PACKAGE}==${ORT_VERSION}" \
 
 FROM rust:1.97-bookworm AS build
 ARG CARGO_FEATURES=""
-WORKDIR /src
-COPY embedder/Cargo.toml embedder/Cargo.lock ./
+# The proto file lives outside embedder/ (build.rs reads ../proto); protoc itself comes from a crate.
+WORKDIR /build
+COPY proto ./proto
+WORKDIR /build/embedder
+COPY embedder/Cargo.toml embedder/Cargo.lock embedder/build.rs ./
 # Build dependencies first for better layer caching.
 RUN mkdir src && echo 'fn main(){}' > src/main.rs && touch src/lib.rs \
  && cargo build --release ${CARGO_FEATURES:+--features $CARGO_FEATURES} && rm -rf src
@@ -30,10 +33,12 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 app
 COPY --from=ort /opt/onnxruntime /opt/onnxruntime
-COPY --from=build /src/target/release/embedder /usr/local/bin/embedder
+COPY --from=build /build/embedder/target/release/embedder /usr/local/bin/embedder
 ENV ORT_DYLIB_PATH=/opt/onnxruntime/libonnxruntime.so.${ORT_VERSION} \
     MODEL_DIR=/models \
-    LISTEN_ADDR=0.0.0.0:8081
+    LISTEN_ADDR=0.0.0.0:8081 \
+    GRPC_ADDR=0.0.0.0:8082
 USER app
-EXPOSE 8081
+# 8082: gRPC (used by the Go services); 8081: HTTP health/info/stats and single-item debug endpoints
+EXPOSE 8081 8082
 CMD ["embedder"]

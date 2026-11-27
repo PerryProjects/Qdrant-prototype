@@ -26,9 +26,11 @@ type Config struct {
 	QdrantURL         string
 	QdrantAPIKey      string
 	QdrantCollection  string
-	EmbedderURL       string
+	EmbedderAddr      string // host:port of the sidecar's gRPC endpoint
 	AMQPURL           string
-	WorkerConcurrency int
+	WorkerConcurrency int           // batches processed in parallel
+	WorkerBatchSize   int           // max images per batch (one sidecar call, one Qdrant upsert)
+	WorkerBatchWait   time.Duration // wait for more jobs after the first one arrived
 	MaxAttempts       int
 	RetryDelay        time.Duration
 	// AdminToken enables and protects /admin/*. Empty disables the admin endpoints.
@@ -92,7 +94,7 @@ func Load() (*Config, error) {
 		QdrantURL:        strings.TrimRight(get("QDRANT_URL", "http://localhost:6333"), "/"),
 		QdrantAPIKey:     get("QDRANT_API_KEY", ""),
 		QdrantCollection: get("QDRANT_COLLECTION", "images"),
-		EmbedderURL:      strings.TrimRight(get("EMBEDDER_URL", "http://localhost:8081"), "/"),
+		EmbedderAddr:     get("EMBEDDER_ADDR", "localhost:8082"),
 		AMQPURL:          get("AMQP_URL", ""),
 		AdminToken:       get("ADMIN_TOKEN", ""),
 	}
@@ -109,12 +111,18 @@ func Load() (*Config, error) {
 	if c.RetryDelay, err = getDuration("RETRY_DELAY", 30*time.Second); err != nil {
 		return nil, err
 	}
+	if c.WorkerBatchWait, err = getDuration("WORKER_BATCH_WAIT", 100*time.Millisecond); err != nil {
+		return nil, err
+	}
 	var maxUpload int
 	if maxUpload, err = getInt("MAX_UPLOAD_BYTES", 25<<20); err != nil {
 		return nil, err
 	}
 	c.MaxUploadBytes = int64(maxUpload)
-	if c.WorkerConcurrency, err = getInt("WORKER_CONCURRENCY", 4); err != nil {
+	if c.WorkerConcurrency, err = getInt("WORKER_CONCURRENCY", 2); err != nil {
+		return nil, err
+	}
+	if c.WorkerBatchSize, err = getInt("WORKER_BATCH_SIZE", 8); err != nil {
 		return nil, err
 	}
 	if c.MaxAttempts, err = getInt("MAX_ATTEMPTS", 5); err != nil {
@@ -136,8 +144,8 @@ func Load() (*Config, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))
 	}
-	if c.WorkerConcurrency < 1 || c.MaxAttempts < 1 || c.PresignTTL <= 0 || c.MaxUploadBytes < 1 {
-		return nil, fmt.Errorf("WORKER_CONCURRENCY, MAX_ATTEMPTS, PRESIGN_TTL and MAX_UPLOAD_BYTES must be positive")
+	if c.WorkerConcurrency < 1 || c.WorkerBatchSize < 1 || c.WorkerBatchWait < 0 || c.MaxAttempts < 1 || c.PresignTTL <= 0 || c.MaxUploadBytes < 1 {
+		return nil, fmt.Errorf("WORKER_CONCURRENCY, WORKER_BATCH_SIZE, MAX_ATTEMPTS, PRESIGN_TTL and MAX_UPLOAD_BYTES must be positive")
 	}
 	return c, nil
 }

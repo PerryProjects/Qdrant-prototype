@@ -50,6 +50,7 @@ func run(prefix string) error {
 		return err
 	}
 	defer deps.DB.Close()
+	defer deps.Embedder.Close()
 	pub, err := queue.NewPublisher(cfg.AMQPURL)
 	if err != nil {
 		return err

@@ -16,14 +16,25 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 ndarray = "0.17"
 # load-dynamic: libonnxruntime is located at runtime via ORT_DYLIB_PATH, so the same binary
 # works with the CPU or the GPU build of ONNX Runtime.
+prost = "0.14"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["ndarray", "load-dynamic"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time"] }
+tonic = "0.14"
+tonic-prost = "0.14"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[build-dependencies]
+# Ships a protoc binary, so no system protoc is needed to build.
+protoc-bin-vendored = "3"
+tonic-prost-build = "0.14"
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[dev-dependencies]
+tokio-stream = { version = "0.1", features = ["net"] }
