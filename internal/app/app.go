@@ -20,7 +20,6 @@ import (
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/rabbitmq"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/s3"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/translate"
 	"github.com/perryprojects/qdrant-prototype/internal/service"
 	"github.com/perryprojects/qdrant-prototype/internal/transport/rest"
 	"github.com/perryprojects/qdrant-prototype/internal/worker"
@@ -41,7 +40,8 @@ type Container struct {
 	Store    *postgres.Store
 	Blobs    *s3.Store
 	Embedder *embedding.Client
-	// Translator translates search queries to English; nil unless translate.url is set (only with NeedEmbedder).
+	// Translator translates search queries to English: the sidecar, when it has a translation model (only with
+	// NeedEmbedder); nil otherwise.
 	Translator service.QueryTranslator
 	Vectors    *qdrant.Client
 	Publisher  *rabbitmq.Publisher
@@ -88,31 +88,9 @@ func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, needs 
 	}
 
 	if needs&config.NeedEmbedder != 0 {
-		var err error
-		if c.Embedder, err = embedding.New(cfg.Embedder.Addr); err != nil {
+		if err := c.openEmbedder(ctx); err != nil {
 			return fail(err)
 		}
-		c.closers = append(c.closers, func() { _ = c.Embedder.Close() })
-		err = retry(ctx, log, "embedder", embedderWaitTimeout, func(ctx context.Context) error {
-			info, infoErr := c.Embedder.Info(ctx)
-			c.Model, c.Dim = info.Model, info.Dim
-			return infoErr
-		})
-		if err != nil {
-			return fail(err)
-		}
-		c.Translator = newTranslator(cfg.Translate, log)
-		c.Vectors = qdrant.New(cfg.Qdrant)
-		if err = retry(
-			ctx,
-			log,
-			"qdrant",
-			defaultWaitTimeout,
-			func(ctx context.Context) error { return c.Vectors.EnsureCollection(ctx, c.Dim) },
-		); err != nil {
-			return fail(err)
-		}
-		log.Infow("embedding backend ready", "model", c.Model, "dim", c.Dim, "collection", cfg.Qdrant.Collection)
 	}
 
 	if needs&config.NeedRabbitMQ != 0 {
@@ -127,6 +105,38 @@ func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, needs 
 		c.closers = append(c.closers, func() { _ = c.Publisher.Close() })
 	}
 	return c, nil
+}
+
+// openEmbedder connects to the sidecar, learns the model (and whether it translates) from it and makes sure the
+// Qdrant collection exists with a matching vector size.
+func (c *Container) openEmbedder(ctx context.Context) error {
+	cfg, log := c.Config, c.Log
+	var err error
+	if c.Embedder, err = embedding.New(cfg.Embedder.Addr); err != nil {
+		return err
+	}
+	c.closers = append(c.closers, func() { _ = c.Embedder.Close() })
+	var info embedding.Info
+	err = retry(ctx, log, "embedder", embedderWaitTimeout, func(ctx context.Context) error {
+		var infoErr error
+		info, infoErr = c.Embedder.Info(ctx)
+		return infoErr
+	})
+	if err != nil {
+		return err
+	}
+	c.Model, c.Dim = info.Model, info.Dim
+	if info.TranslationModel != "" {
+		c.Translator = c.Embedder
+		log.Infow("query translation on", "model", info.TranslationModel)
+	}
+	c.Vectors = qdrant.New(cfg.Qdrant)
+	ensure := func(ctx context.Context) error { return c.Vectors.EnsureCollection(ctx, c.Dim) }
+	if err = retry(ctx, log, "qdrant", defaultWaitTimeout, ensure); err != nil {
+		return err
+	}
+	log.Infow("embedding backend ready", "model", c.Model, "dim", c.Dim, "collection", cfg.Qdrant.Collection)
+	return nil
 }
 
 // Close releases all backends (in reverse order of opening).
@@ -177,15 +187,6 @@ func (c *Container) Auth() (*auth.Service, error) {
 	return auth.NewService(auth.Deps{
 		Users: c.Store.Users(), Tokens: c.Store.RefreshTokens(), Hasher: auth.NewArgon2id(), Issuer: issuer, Log: c.Log,
 	}, c.Config.Auth.RefreshTTL)
-}
-
-// newTranslator creates the query translator, or returns nil (no translation) when translate.url is empty.
-func newTranslator(cfg config.Translate, log *zap.SugaredLogger) service.QueryTranslator {
-	if cfg.URL == "" {
-		return nil
-	}
-	log.Infow("query translation on", "url", cfg.URL)
-	return translate.New(cfg.URL, cfg.Timeout)
 }
 
 // Images builds the image use cases (needs NeedPostgres, NeedS3, NeedRabbitMQ).

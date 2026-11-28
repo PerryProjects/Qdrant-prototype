@@ -118,9 +118,6 @@ func defaults() map[string]any {
 		"search.relative_score": 0.7,  // a fraction of the best hit; 0.6 let too much through on a library of 1,000 photos
 		"search.cache_size":     1000,
 
-		"translate.url":     "", // empty = queries are embedded as typed
-		"translate.timeout": 3 * time.Second,
-
 		"rabbitmq.url": "",
 
 		"worker.concurrency":  2,

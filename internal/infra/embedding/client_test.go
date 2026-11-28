@@ -38,7 +38,15 @@ type fakeSidecar struct {
 
 func (f *fakeSidecar) GetInfo(context.Context, *pb.InfoRequest) (*pb.InfoResponse, error) {
 	return &pb.InfoResponse{Model: "m", Dim: 2, Device: "cpu", MaxImageBatch: 16, MaxTextBatch: 16,
-		MaxRequestItems: f.maxItems, MaxRequestBytes: f.maxBytes}, nil
+		MaxRequestItems: f.maxItems, MaxRequestBytes: f.maxBytes, TranslationModel: "opus-mt-de-en"}, nil
+}
+
+// Translate knows one German word; anything else comes back unchanged, as from the real sidecar.
+func (f *fakeSidecar) Translate(_ context.Context, r *pb.TranslateRequest) (*pb.TranslateResponse, error) {
+	if r.GetText() == "Hund" {
+		return &pb.TranslateResponse{Text: "dog", Translated: true}, nil
+	}
+	return &pb.TranslateResponse{Text: r.GetText()}, nil
 }
 
 func (f *fakeSidecar) answer(inputs []string) (*pb.EmbedResponse, error) {
@@ -274,5 +282,19 @@ func TestVectorSizeMustBeTheSameInEveryChunk(t *testing.T) {
 	_, err := c.EmbedTexts(ctx, []string{"a", "b", "c", "d"})
 	if err == nil || !strings.Contains(err.Error(), "dimension") {
 		t.Fatalf("chunks with different vector sizes must be an error, got %v", err)
+	}
+}
+
+func TestTranslate(t *testing.T) {
+	t.Parallel()
+	c := start(t, &fakeSidecar{})
+	ctx := context.Background()
+	if info, err := c.Info(ctx); err != nil || info.TranslationModel != "opus-mt-de-en" {
+		t.Fatalf("info = %+v, %v", info, err)
+	}
+	for in, want := range map[string]string{"Hund": "dog", "red car": "red car"} {
+		if got, err := c.Translate(ctx, in); err != nil || got != want {
+			t.Fatalf("Translate(%q) = %q, %v; want %q", in, got, err, want)
+		}
 	}
 }

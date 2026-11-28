@@ -3,11 +3,12 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/perryprojects/qdrant-prototype/internal/config"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/translate"
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
 	"github.com/perryprojects/qdrant-prototype/internal/service"
 )
@@ -52,7 +53,7 @@ func TestAQueryThatIsAlreadyEnglishIsEmbeddedAsTyped(t *testing.T) {
 func TestAFailedTranslationFallsBackAndIsNotCached(t *testing.T) {
 	t.Parallel()
 	m := newMem()
-	m.translateErr = translate.ErrUnavailable
+	m.translateErr = fmt.Errorf("sidecar: %w", domain.ErrBackendDown)
 	s := translatingService(m, config.Search{CacheSize: 10})
 	res, err := s.Search(context.Background(), "Hund", 5)
 	if err != nil || res.Translated != "" || m.embedded[0] != "Hund" {

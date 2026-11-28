@@ -125,8 +125,10 @@ return little or nothing; lower `search.min_score` if that is more useful than a
 == Layout
 
 Dependencies point down: `cli` → `app` → `transport` / `service` / `worker` → `domain`. Only `app` wires the `infra/*`
-adapters; every other package declares the interfaces it needs. Components take a `Deps` struct and, where useful,
-`...Option` functions. There are no globals and no DI framework.
+adapters; every other package declares the interfaces it needs, and the use cases see only `domain` types. The adapters
+classify their failures with `domain.ErrBackendDown` (wait and retry) and `domain.ErrPermanent` (never works).
+Components take their collaborators in a `Deps` struct and their settings as their section of `config.Config`. There
+are no globals and no DI framework.
 
 [cols="2,3"]
 |===
@@ -290,7 +292,9 @@ There are no Kubernetes manifests in this repository.
 
 Every key can be set as an environment variable: upper-case, dots become underscores (`s3.public_endpoint` →
 `S3_PUBLIC_ENDPOINT`). Alternatively pass `--config file.yaml`; unknown keys in the file are rejected. Each command
-validates only what it needs. The defaults live in `internal/config/load.go`.
+validates only what it needs. The defaults live in `internal/config/load.go` and nowhere else: every component gets its
+section of the configuration, and the tests start from `config.Default()`. Compose passes a subset of these as
+variables, listed in `deploy/.env.example`.
 
 [cols="3,2,3"]
 |===
@@ -343,10 +347,6 @@ validates only what it needs. The defaults live in `internal/config/load.go`.
 | `search.min_score`, `search.relative_score`
 | `0.07`, `0.7`
 | drop hits below this cosine similarity, or below this fraction of the best hit; `0` turns each off (see <<Search quality>>)
-
-| `translate.url`, `translate.timeout`
-| empty, `3s`
-| translate German queries to English with the translation service before searching; empty URL = off (see <<translation>>)
 
 | `search.cache_size`
 | `1000`
@@ -404,7 +404,7 @@ dimensions and are not comparable with the old ones):
 
 [source,bash]
 ----
-REPO=onnx-community/siglip2-so400m-patch14-384-ONNX ONNX_SUFFIX=_fp16 MODEL_DIR=models/so400m-patch14-384 scripts/download-model.sh
+REPO=onnx-community/siglip2-so400m-patch14-384-ONNX ONNX_SUFFIX=_fp16 MODEL_DIR=models/so400m-patch14-384 TRANSLATOR=0 scripts/download-model.sh
 ----
 
 [source,bash]
@@ -427,9 +427,9 @@ then `docker compose … --profile gpu up -d embedder-gpu api worker` and `POST 
 === Translating German queries
 
 German queries rank worse than English ones: on B the same 223 topics reach 0.771 mAP in German and 0.824 in English
-(So400m, +0.053 [+0.035, +0.073]; this is the ceiling, the English texts are the references). The `translate` service
-(Compose profile `translate` or `gpu`) translates German queries to English before they are embedded: Marian
-`opus-mt-de-en` (75 M parameters) run by CTranslate2 in int8 on the CPU, behind a language detector. The API reports the
+(So400m, +0.053 [+0.035, +0.073]; this is the ceiling, the English texts are the references). The sidecar therefore
+translates German queries to English before it embeds them: Marian `opus-mt-de-en` (75 M parameters, the ONNX export
+`Xenova/opus-mt-de-en` in fp32) with beam search, always on the CPU, behind a language detector. The API reports the
 English text in `translated_query`, and the frontend shows it ("gesucht als …").
 
 Translators, on the 223 German queries (mAP when the translation replaces the query; difference to German). The language
@@ -445,7 +445,8 @@ models ran in Ollama (4-bit) or vLLM (FP8); Marian is the one that ships:
 | `gemma3:4b` (Ollama), instruction and five examples | 0.816 | +0.045 [+0.024, +0.065] | 142 ms
 | Gemma 3 4B FP8 (vLLM, 6 GiB of GPU memory), the best prompt | 0.811 | +0.040 [+0.020, +0.061] | 47 ms
 | Marian, PyTorch on the CPU | 0.795 | +0.024 [+0.004, +0.045] | 41 ms
-| **Marian, CTranslate2 int8 on the CPU (in use)** | **0.794** | **+0.023 [+0.003, +0.043]** | **7 ms** (111 MiB)
+| Marian, CTranslate2 int8 on the CPU (a Python service until November 2026) | 0.794 | +0.023 [+0.003, +0.043] | 7 ms (111 MiB)
+| **Marian, ONNX fp32 in the sidecar (in use), with the language gate below** | **0.793** | **+0.022 [+0.003, +0.042]** | **31 ms** (+755 MiB)
 | perfect translation (the references) | 0.824 | +0.053 | –
 |===
 
@@ -454,9 +455,20 @@ the vLLM one needs the GPU (6 GiB) and a 36 GB image and takes one to three minu
 of memory without a GPU and answers in 7 ms. Over all queries, German and English, Marian costs 0.009 mAP (0.808 against
 0.817). Averaging the original and the translated vector is worse than replacing (+0.025 for Marian).
 
+*Moving Marian into the sidecar* removed a Python service and its 764 MB image, at a price: ONNX Runtime with the fp32
+weights adds about 755 MiB to every sidecar that translates (2.6 instead of 1.8 GiB for Base), and a German query takes
+31 ms (p95 42 ms, two threads) instead of 7. The same beam search as CTranslate2 (4 beams, at most 40 tokens, scores
+divided by the length) gives the same output as CTranslate2 in float32 for all 466 query texts and the same as the old
+int8 service for 460; the six others are int8 rounding ("Schlucht" is "canyon" now, "gorge" before). With the same
+language gate the German mAP is 0.793 against 0.791 for the old service (the 0.794 above translates every German query,
+also those the gate lets through as typed).
+The int8 export of the ONNX model saves memory (about +375 MiB) but is slower on the CPU (60 ms) and agrees less (455 of
+466). `tokenizer.json` of the export splits words differently from sentencepiece (234 of the 466 texts), so the sidecar
+builds the tokenizer from `source.spm`.
+
 *Marian needs a language gate.* It translates everything as if it were German and turns English into nonsense: 17 of the
 223 English queries changed ("barn" to "total", "deer" to "of the", "ambulance" to "outpatients", "sunglasses" to a
-string of s). Without a gate the mAP over all queries is 0.789 (English 0.784). The service therefore detects the
+string of s). Without a gate the mAP over all queries is 0.789 (English 0.784). The sidecar therefore detects the
 language first (`lingua`, German against English) and translates only text that is German with at least 0.5
 probability, so the English queries stay as they are: 0.808 (German 0.791, English 0.824), against 0.809 for a perfect
 gate. The detector is not perfect: on single words it recognised 200 of the 223 German queries, and missed real words
@@ -481,22 +493,22 @@ sees):
 German now sits closer to English; precision falls a little because the cut-offs were tuned on English scores. How it
 behaves:
 
-* A query is translated once; the vector and the translation are cached together (`search.cache_size`). A new query
-  costs 16 to 50 ms in total (the translation about 7 ms), a cached one 3 ms.
-* The translator is optional and never fails a search: on any error the query is used as typed, and nothing is cached
-  for it. After a failure the client refuses calls for 30 seconds, so a service that is down does not add its timeout (3 s)
-  to every search; only the search that meets the outage first waits that long. When the service is back, translation
-  resumes on its own (tested by stopping and starting the `translate` service).
+* A query is translated once; the vector and the translation are cached together (`search.cache_size`). A cached query
+  takes 3 ms; a new English one 16 to 50 ms, a new German one about 30 ms more.
+* Translation never fails a search: on any error (or after 3 s) the query is used as typed, and nothing is cached for it.
+* One thread translates, one query at a time (about 30 German queries a second); more wait in a queue of 64, beyond that
+  the call is refused and the query searched as typed.
 * The translations are literal and sometimes plural ("race cars", "a four-legged friend" for "ein Vierbeiner"): the
   embedding model copes with that, a language model would phrase them better.
 * Only German is translated. Other languages are not (the detector knows two languages, and a French query may be taken
   for either); that was not measured.
 
-Settings: `TRANSLATE_URL=http://translate:8000` in `deploy/.env` (empty = off), `translate.timeout` (3 s).
-`GERMAN_THRESHOLD` (default 0.5), `INTER_THREADS` and `INTRA_THREADS` are environment variables of the service. `docker
-compose … --profile translate up -d` (or `--profile gpu`) builds and starts it. The image (764 MB) converts the model
-while it is built, which needs PyTorch and the network (the first stage only), and runs a self-test that fails the
-build if German is not translated or English is changed. The service has no authentication; its port stays on `127.0.0.1`.
+Settings, environment variables of the sidecar: `TRANSLATE_MODEL_DIR` (relative to the model directory; Compose sets
+`opus-mt-de-en`, empty = no translation), `GERMAN_THRESHOLD` (0.5), `TRANSLATE_THREADS` (2). `scripts/download-model.sh`
+fetches the model (pinned to a commit; `TRANSLATOR=0` skips it). The API translates when the sidecar reports a
+translation model at startup. A sidecar with a missing model, or one that does not translate "Hund am Strand", does
+not start. Compose gives the model to both sidecars, CPU and GPU; set `TRANSLATE_MODEL_DIR=` for one that the API does not
+use, to save the memory.
 
 === Result cut-offs
 

@@ -66,12 +66,13 @@ type InfoResponse struct {
 	TextMaxLen uint32                 `protobuf:"varint,5,opt,name=text_max_len,json=textMaxLen,proto3" json:"text_max_len,omitempty"`
 	// Largest number of items the sidecar runs through ONNX Runtime in one call (1 = batching off or
 	// not supported by the exported model). Concurrent requests are coalesced up to this size.
-	MaxImageBatch   uint32 `protobuf:"varint,6,opt,name=max_image_batch,json=maxImageBatch,proto3" json:"max_image_batch,omitempty"`
-	MaxTextBatch    uint32 `protobuf:"varint,7,opt,name=max_text_batch,json=maxTextBatch,proto3" json:"max_text_batch,omitempty"`
-	MaxRequestItems uint32 `protobuf:"varint,8,opt,name=max_request_items,json=maxRequestItems,proto3" json:"max_request_items,omitempty"`
-	MaxRequestBytes uint64 `protobuf:"varint,9,opt,name=max_request_bytes,json=maxRequestBytes,proto3" json:"max_request_bytes,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	MaxImageBatch    uint32 `protobuf:"varint,6,opt,name=max_image_batch,json=maxImageBatch,proto3" json:"max_image_batch,omitempty"`
+	MaxTextBatch     uint32 `protobuf:"varint,7,opt,name=max_text_batch,json=maxTextBatch,proto3" json:"max_text_batch,omitempty"`
+	MaxRequestItems  uint32 `protobuf:"varint,8,opt,name=max_request_items,json=maxRequestItems,proto3" json:"max_request_items,omitempty"`
+	MaxRequestBytes  uint64 `protobuf:"varint,9,opt,name=max_request_bytes,json=maxRequestBytes,proto3" json:"max_request_bytes,omitempty"`
+	TranslationModel string `protobuf:"bytes,10,opt,name=translation_model,json=translationModel,proto3" json:"translation_model,omitempty"` // empty = Translate is not available
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *InfoResponse) Reset() {
@@ -165,6 +166,13 @@ func (x *InfoResponse) GetMaxRequestBytes() uint64 {
 		return x.MaxRequestBytes
 	}
 	return 0
+}
+
+func (x *InfoResponse) GetTranslationModel() string {
+	if x != nil {
+		return x.TranslationModel
+	}
+	return ""
 }
 
 type EmbedImagesRequest struct {
@@ -442,12 +450,108 @@ func (x *Embedding) GetValues() []float32 {
 	return nil
 }
 
+type TranslateRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Text          string                 `protobuf:"bytes,1,opt,name=text,proto3" json:"text,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TranslateRequest) Reset() {
+	*x = TranslateRequest{}
+	mi := &file_embedder_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TranslateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TranslateRequest) ProtoMessage() {}
+
+func (x *TranslateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_embedder_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TranslateRequest.ProtoReflect.Descriptor instead.
+func (*TranslateRequest) Descriptor() ([]byte, []int) {
+	return file_embedder_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *TranslateRequest) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+type TranslateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Text          string                 `protobuf:"bytes,1,opt,name=text,proto3" json:"text,omitempty"` // the English text, or the input unchanged
+	Translated    bool                   `protobuf:"varint,2,opt,name=translated,proto3" json:"translated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TranslateResponse) Reset() {
+	*x = TranslateResponse{}
+	mi := &file_embedder_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TranslateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TranslateResponse) ProtoMessage() {}
+
+func (x *TranslateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_embedder_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TranslateResponse.ProtoReflect.Descriptor instead.
+func (*TranslateResponse) Descriptor() ([]byte, []int) {
+	return file_embedder_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *TranslateResponse) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *TranslateResponse) GetTranslated() bool {
+	if x != nil {
+		return x.Translated
+	}
+	return false
+}
+
 var File_embedder_proto protoreflect.FileDescriptor
 
 const file_embedder_proto_rawDesc = "" +
 	"\n" +
 	"\x0eembedder.proto\x12\vembedder.v1\"\r\n" +
-	"\vInfoRequest\"\xb5\x02\n" +
+	"\vInfoRequest\"\xe2\x02\n" +
 	"\fInfoResponse\x12\x14\n" +
 	"\x05model\x18\x01 \x01(\tR\x05model\x12\x10\n" +
 	"\x03dim\x18\x02 \x01(\rR\x03dim\x12\x16\n" +
@@ -459,7 +563,9 @@ const file_embedder_proto_rawDesc = "" +
 	"\x0fmax_image_batch\x18\x06 \x01(\rR\rmaxImageBatch\x12$\n" +
 	"\x0emax_text_batch\x18\a \x01(\rR\fmaxTextBatch\x12*\n" +
 	"\x11max_request_items\x18\b \x01(\rR\x0fmaxRequestItems\x12*\n" +
-	"\x11max_request_bytes\x18\t \x01(\x04R\x0fmaxRequestBytes\",\n" +
+	"\x11max_request_bytes\x18\t \x01(\x04R\x0fmaxRequestBytes\x12+\n" +
+	"\x11translation_model\x18\n" +
+	" \x01(\tR\x10translationModel\",\n" +
 	"\x12EmbedImagesRequest\x12\x16\n" +
 	"\x06images\x18\x01 \x03(\fR\x06images\")\n" +
 	"\x11EmbedTextsRequest\x12\x14\n" +
@@ -474,12 +580,20 @@ const file_embedder_proto_rawDesc = "" +
 	"\rinvalid_input\x18\x02 \x01(\tH\x00R\finvalidInputB\t\n" +
 	"\aoutcome\"#\n" +
 	"\tEmbedding\x12\x16\n" +
-	"\x06values\x18\x01 \x03(\x02R\x06values2\xe0\x01\n" +
+	"\x06values\x18\x01 \x03(\x02R\x06values\"&\n" +
+	"\x10TranslateRequest\x12\x12\n" +
+	"\x04text\x18\x01 \x01(\tR\x04text\"G\n" +
+	"\x11TranslateResponse\x12\x12\n" +
+	"\x04text\x18\x01 \x01(\tR\x04text\x12\x1e\n" +
+	"\n" +
+	"translated\x18\x02 \x01(\bR\n" +
+	"translated2\xac\x02\n" +
 	"\bEmbedder\x12>\n" +
 	"\aGetInfo\x12\x18.embedder.v1.InfoRequest\x1a\x19.embedder.v1.InfoResponse\x12J\n" +
 	"\vEmbedImages\x12\x1f.embedder.v1.EmbedImagesRequest\x1a\x1a.embedder.v1.EmbedResponse\x12H\n" +
 	"\n" +
-	"EmbedTexts\x12\x1e.embedder.v1.EmbedTextsRequest\x1a\x1a.embedder.v1.EmbedResponseBZZXgithub.com/perryprojects/qdrant-prototype/internal/infra/embedding/embedderpb;embedderpbb\x06proto3"
+	"EmbedTexts\x12\x1e.embedder.v1.EmbedTextsRequest\x1a\x1a.embedder.v1.EmbedResponse\x12J\n" +
+	"\tTranslate\x12\x1d.embedder.v1.TranslateRequest\x1a\x1e.embedder.v1.TranslateResponseBZZXgithub.com/perryprojects/qdrant-prototype/internal/infra/embedding/embedderpb;embedderpbb\x06proto3"
 
 var (
 	file_embedder_proto_rawDescOnce sync.Once
@@ -493,7 +607,7 @@ func file_embedder_proto_rawDescGZIP() []byte {
 	return file_embedder_proto_rawDescData
 }
 
-var file_embedder_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_embedder_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_embedder_proto_goTypes = []any{
 	(*InfoRequest)(nil),        // 0: embedder.v1.InfoRequest
 	(*InfoResponse)(nil),       // 1: embedder.v1.InfoResponse
@@ -502,6 +616,8 @@ var file_embedder_proto_goTypes = []any{
 	(*EmbedResponse)(nil),      // 4: embedder.v1.EmbedResponse
 	(*ItemResult)(nil),         // 5: embedder.v1.ItemResult
 	(*Embedding)(nil),          // 6: embedder.v1.Embedding
+	(*TranslateRequest)(nil),   // 7: embedder.v1.TranslateRequest
+	(*TranslateResponse)(nil),  // 8: embedder.v1.TranslateResponse
 }
 var file_embedder_proto_depIdxs = []int32{
 	5, // 0: embedder.v1.EmbedResponse.results:type_name -> embedder.v1.ItemResult
@@ -509,11 +625,13 @@ var file_embedder_proto_depIdxs = []int32{
 	0, // 2: embedder.v1.Embedder.GetInfo:input_type -> embedder.v1.InfoRequest
 	2, // 3: embedder.v1.Embedder.EmbedImages:input_type -> embedder.v1.EmbedImagesRequest
 	3, // 4: embedder.v1.Embedder.EmbedTexts:input_type -> embedder.v1.EmbedTextsRequest
-	1, // 5: embedder.v1.Embedder.GetInfo:output_type -> embedder.v1.InfoResponse
-	4, // 6: embedder.v1.Embedder.EmbedImages:output_type -> embedder.v1.EmbedResponse
-	4, // 7: embedder.v1.Embedder.EmbedTexts:output_type -> embedder.v1.EmbedResponse
-	5, // [5:8] is the sub-list for method output_type
-	2, // [2:5] is the sub-list for method input_type
+	7, // 5: embedder.v1.Embedder.Translate:input_type -> embedder.v1.TranslateRequest
+	1, // 6: embedder.v1.Embedder.GetInfo:output_type -> embedder.v1.InfoResponse
+	4, // 7: embedder.v1.Embedder.EmbedImages:output_type -> embedder.v1.EmbedResponse
+	4, // 8: embedder.v1.Embedder.EmbedTexts:output_type -> embedder.v1.EmbedResponse
+	8, // 9: embedder.v1.Embedder.Translate:output_type -> embedder.v1.TranslateResponse
+	6, // [6:10] is the sub-list for method output_type
+	2, // [2:6] is the sub-list for method input_type
 	2, // [2:2] is the sub-list for extension type_name
 	2, // [2:2] is the sub-list for extension extendee
 	0, // [0:2] is the sub-list for field type_name
@@ -534,7 +652,7 @@ func file_embedder_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_embedder_proto_rawDesc), len(file_embedder_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

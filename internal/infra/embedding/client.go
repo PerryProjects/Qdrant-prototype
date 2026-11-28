@@ -30,8 +30,9 @@ const (
 
 	defaultCallTimeout = 2 * time.Minute // per embedding call
 	infoTimeout        = 10 * time.Second
-	framingReserve     = 1 << 20 // room for gRPC framing below the sidecar's request size limit
-	halfLimit          = 2       // the reserve never exceeds 1/halfLimit of the sidecar's byte limit
+	translateTimeout   = 3 * time.Second // a translation takes milliseconds; the search falls back to the query
+	framingReserve     = 1 << 20         // room for gRPC framing below the sidecar's request size limit
+	halfLimit          = 2               // the reserve never exceeds 1/halfLimit of the sidecar's byte limit
 )
 
 // ErrInvalidInput marks input the sidecar cannot embed (undecodable image, empty text, ...).
@@ -56,6 +57,8 @@ type Info struct {
 	MaxTextBatch    int
 	MaxRequestItems int
 	MaxRequestBytes int64
+	// TranslationModel names the model behind Translate; empty when the sidecar does not translate.
+	TranslationModel string
 }
 
 type Client struct {
@@ -117,7 +120,20 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 		Model: r.GetModel(), Dim: int(r.GetDim()), Device: r.GetDevice(),
 		MaxImageBatch: int(r.GetMaxImageBatch()), MaxTextBatch: int(r.GetMaxTextBatch()),
 		MaxRequestItems: int(r.GetMaxRequestItems()), MaxRequestBytes: toInt64(r.GetMaxRequestBytes()),
+		TranslationModel: r.GetTranslationModel(),
 	}, nil
+}
+
+// Translate returns the English version of a search query. Text the sidecar does not take for German comes back
+// unchanged. A sidecar without a translation model (Info.TranslationModel is empty) refuses the call.
+func (c *Client) Translate(ctx context.Context, text string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, translateTimeout)
+	defer cancel()
+	r, err := c.rpc.Translate(ctx, &pb.TranslateRequest{Text: text})
+	if err != nil {
+		return "", wrap(err)
+	}
+	return r.GetText(), nil
 }
 
 // EmbedText embeds one text. For many texts use EmbedTexts.

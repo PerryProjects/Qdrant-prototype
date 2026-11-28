@@ -16,7 +16,7 @@ func clearEnv(t *testing.T) {
 	t.Helper()
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		for _, p := range []string{"LOG_", "HTTP_", "AUTH_", "POSTGRES_", "S3_", "QDRANT_", "EMBEDDER_", "RABBITMQ_", "WORKER_", "SEARCH_", "TRANSLATE_"} {
+		for _, p := range []string{"LOG_", "HTTP_", "AUTH_", "POSTGRES_", "S3_", "QDRANT_", "EMBEDDER_", "RABBITMQ_", "WORKER_", "SEARCH_"} {
 			if strings.HasPrefix(k, p) {
 				t.Setenv(k, "")
 			}
@@ -179,25 +179,6 @@ func TestEmptySearchVariablesKeepTheDefaults(t *testing.T) {
 	t.Setenv("SEARCH_RELATIVE_SCORE", "0.5")
 	if c, err = config.Load(""); err != nil || c.Search.MinScore != 0.08 || c.Search.RelativeScore != 0.5 {
 		t.Fatalf("set values must apply: %+v %v", c.Search, err)
-	}
-}
-
-func TestTranslateIsOffByDefaultAndValidatedWhenOn(t *testing.T) {
-	clearEnv(t)
-	c, err := config.Load("")
-	if err != nil || c.Translate.URL != "" || c.Translate.Timeout != 3*time.Second {
-		t.Fatalf("defaults: %+v %v", c.Translate, err)
-	}
-	t.Setenv("TRANSLATE_URL", "http://translate:8000")
-	t.Setenv("TRANSLATE_TIMEOUT", "0s")
-	c, _ = config.Load("")
-	if err = c.Validate(config.NeedEmbedder); err == nil || !strings.Contains(err.Error(), "translate.timeout") {
-		t.Fatalf("a zero timeout must be rejected: %v", err)
-	}
-	t.Setenv("TRANSLATE_TIMEOUT", "2s")
-	c, _ = config.Load("")
-	if err = c.Validate(config.NeedEmbedder); err != nil && strings.Contains(err.Error(), "translate") {
-		t.Fatalf("valid translate settings: %v", err)
 	}
 }
 

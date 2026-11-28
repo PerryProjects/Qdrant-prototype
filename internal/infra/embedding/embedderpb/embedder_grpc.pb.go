@@ -22,6 +22,7 @@ const (
 	Embedder_GetInfo_FullMethodName     = "/embedder.v1.Embedder/GetInfo"
 	Embedder_EmbedImages_FullMethodName = "/embedder.v1.Embedder/EmbedImages"
 	Embedder_EmbedTexts_FullMethodName  = "/embedder.v1.Embedder/EmbedTexts"
+	Embedder_Translate_FullMethodName   = "/embedder.v1.Embedder/Translate"
 )
 
 // EmbedderClient is the client API for Embedder service.
@@ -40,6 +41,10 @@ type EmbedderClient interface {
 	//	INTERNAL            inference failed
 	EmbedImages(ctx context.Context, in *EmbedImagesRequest, opts ...grpc.CallOption) (*EmbedResponse, error)
 	EmbedTexts(ctx context.Context, in *EmbedTextsRequest, opts ...grpc.CallOption) (*EmbedResponse, error)
+	// Translates a search query into English. Text that a language detector does not take for German comes back
+	// unchanged with translated = false. UNIMPLEMENTED when the sidecar has no translation model
+	// (InfoResponse.translation_model is empty); INVALID_ARGUMENT for empty text or more than 500 characters.
+	Translate(ctx context.Context, in *TranslateRequest, opts ...grpc.CallOption) (*TranslateResponse, error)
 }
 
 type embedderClient struct {
@@ -80,6 +85,16 @@ func (c *embedderClient) EmbedTexts(ctx context.Context, in *EmbedTextsRequest, 
 	return out, nil
 }
 
+func (c *embedderClient) Translate(ctx context.Context, in *TranslateRequest, opts ...grpc.CallOption) (*TranslateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TranslateResponse)
+	err := c.cc.Invoke(ctx, Embedder_Translate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // EmbedderServer is the server API for Embedder service.
 // All implementations must embed UnimplementedEmbedderServer
 // for forward compatibility.
@@ -96,6 +111,10 @@ type EmbedderServer interface {
 	//	INTERNAL            inference failed
 	EmbedImages(context.Context, *EmbedImagesRequest) (*EmbedResponse, error)
 	EmbedTexts(context.Context, *EmbedTextsRequest) (*EmbedResponse, error)
+	// Translates a search query into English. Text that a language detector does not take for German comes back
+	// unchanged with translated = false. UNIMPLEMENTED when the sidecar has no translation model
+	// (InfoResponse.translation_model is empty); INVALID_ARGUMENT for empty text or more than 500 characters.
+	Translate(context.Context, *TranslateRequest) (*TranslateResponse, error)
 	mustEmbedUnimplementedEmbedderServer()
 }
 
@@ -114,6 +133,9 @@ func (UnimplementedEmbedderServer) EmbedImages(context.Context, *EmbedImagesRequ
 }
 func (UnimplementedEmbedderServer) EmbedTexts(context.Context, *EmbedTextsRequest) (*EmbedResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method EmbedTexts not implemented")
+}
+func (UnimplementedEmbedderServer) Translate(context.Context, *TranslateRequest) (*TranslateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Translate not implemented")
 }
 func (UnimplementedEmbedderServer) mustEmbedUnimplementedEmbedderServer() {}
 func (UnimplementedEmbedderServer) testEmbeddedByValue()                  {}
@@ -190,6 +212,24 @@ func _Embedder_EmbedTexts_Handler(srv interface{}, ctx context.Context, dec func
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Embedder_Translate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TranslateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EmbedderServer).Translate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Embedder_Translate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EmbedderServer).Translate(ctx, req.(*TranslateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Embedder_ServiceDesc is the grpc.ServiceDesc for Embedder service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -208,6 +248,10 @@ var Embedder_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "EmbedTexts",
 			Handler:    _Embedder_EmbedTexts_Handler,
+		},
+		{
+			MethodName: "Translate",
+			Handler:    _Embedder_Translate_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

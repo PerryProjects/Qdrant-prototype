@@ -18,17 +18,16 @@ const minJWTSecretLen = 32
 
 // Config is the complete application configuration.
 type Config struct {
-	Log       Log       `mapstructure:"log"`
-	HTTP      HTTP      `mapstructure:"http"`
-	Auth      Auth      `mapstructure:"auth"`
-	Postgres  Postgres  `mapstructure:"postgres"`
-	S3        S3        `mapstructure:"s3"`
-	Qdrant    Qdrant    `mapstructure:"qdrant"`
-	Embedder  Embedder  `mapstructure:"embedder"`
-	Search    Search    `mapstructure:"search"`
-	Translate Translate `mapstructure:"translate"`
-	RabbitMQ  RabbitMQ  `mapstructure:"rabbitmq"`
-	Worker    Worker    `mapstructure:"worker"`
+	Log      Log      `mapstructure:"log"`
+	HTTP     HTTP     `mapstructure:"http"`
+	Auth     Auth     `mapstructure:"auth"`
+	Postgres Postgres `mapstructure:"postgres"`
+	S3       S3       `mapstructure:"s3"`
+	Qdrant   Qdrant   `mapstructure:"qdrant"`
+	Embedder Embedder `mapstructure:"embedder"`
+	Search   Search   `mapstructure:"search"`
+	RabbitMQ RabbitMQ `mapstructure:"rabbitmq"`
+	Worker   Worker   `mapstructure:"worker"`
 }
 
 type Log struct {
@@ -70,12 +69,6 @@ type Search struct {
 	MinScore      float64 `mapstructure:"min_score"`      // hits below this cosine similarity are dropped; 0 = off
 	RelativeScore float64 `mapstructure:"relative_score"` // hits below this fraction of the best hit are dropped; 0 = off
 	CacheSize     int     `mapstructure:"cache_size"`     // distinct query embeddings kept in memory; 0 = off
-}
-
-// Translate configures the optional query translation (the translator service of this repository). Empty URL = off.
-type Translate struct {
-	URL     string        `mapstructure:"url"`     // base URL of the translation service, e.g. http://translate:8000
-	Timeout time.Duration `mapstructure:"timeout"` // one translation; a slower service counts as unavailable
 }
 
 type Postgres struct {
@@ -164,9 +157,6 @@ func (c *Config) Validate(needs Need) error {
 			"must be between 0 and 1",
 		)
 		req(c.Search.CacheSize >= 0, "search.cache_size", "must not be negative")
-		if c.Translate.URL != "" {
-			req(c.Translate.Timeout > 0, "translate.timeout", "must be > 0")
-		}
 	}
 	if needs&NeedRabbitMQ != 0 {
 		req(c.RabbitMQ.URL != "", "rabbitmq.url", "required (env RABBITMQ_URL)")

@@ -6,8 +6,9 @@ import (
 )
 
 // queryCache is a small LRU of prepared queries (the embedding and the translation it came from). Embedding a text
-// costs tens of milliseconds of CPU in the sidecar, translating one about 150 ms on the GPU, while the same queries come back all the time (retries, paging, popular searches). A nil cache
-// never hits. An entry is a few KiB (one vector), so a thousand entries are a few MiB.
+// costs tens of milliseconds of CPU in the sidecar, plus the translation of a German one, while the same queries come
+// back all the time (retries, paging, popular searches). A nil cache never hits. An entry is a few KiB (one vector),
+// so a thousand entries are a few MiB.
 type queryCache struct {
 	mu    sync.Mutex
 	limit int

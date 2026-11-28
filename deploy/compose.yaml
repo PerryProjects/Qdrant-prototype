@@ -1,12 +1,6 @@
-# Local development stack. Traefik is the entry point for everything that speaks HTTP (plain HTTP; add an HTTPS
-# entrypoint and set AUTH_COOKIE_SECURE=true for anything beyond a trusted network). By default it listens on
-# 127.0.0.1:8080 only. To reach it from the network set HTTP_BIND_ADDR=0.0.0.0 (and usually HTTP_PORT=80) in
-# deploy/.env; it routes by host name (deploy/traefik/dynamic.yml): s3.* is MinIO (needed for the image links),
-# qdrant.* the Qdrant dashboard, every other host the app. The direct service ports below (Postgres, RabbitMQ
-# management, MinIO, Qdrant, sidecar gRPC) stay on 127.0.0.1 unless DEV_BIND_ADDR says otherwise; none of them
-# has more than a development password, and the sidecar's gRPC has none.
+# Local development stack; the README ("Quick start") explains it and deploy/.env.example its variables.
 # Run from the repository root:
-#   cp deploy/.env.example deploy/.env      (adjust MODEL_* if needed)
+#   cp deploy/.env.example deploy/.env
 #   scripts/download-model.sh               (fills ./models)
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up --build
 name: image-search
@@ -21,6 +15,7 @@ x-embedder-env: &embedder-env
   PAD_TOKEN_ID: ${PAD_TOKEN_ID:-} # empty = the tokenizer's <pad>; SigLIP v1 pads with </s> (id 1)
   MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-16}
   BATCH_MAX_WAIT_MS: ${BATCH_MAX_WAIT_MS:-5}
+  TRANSLATE_MODEL_DIR: ${TRANSLATE_MODEL_DIR-opus-mt-de-en} # set but empty = no translation
 
 x-app-env: &app-env
   POSTGRES_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/images
@@ -84,12 +79,8 @@ services:
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
       AUTH_BOOTSTRAP_EMAIL: ${AUTH_BOOTSTRAP_EMAIL:-}
       AUTH_BOOTSTRAP_PASSWORD: ${AUTH_BOOTSTRAP_PASSWORD:-}
-      # Result cut-offs depend on the model (README, "Search quality"); empty = the built-in defaults.
-      SEARCH_MIN_SCORE: ${SEARCH_MIN_SCORE:-}
+      SEARCH_MIN_SCORE: ${SEARCH_MIN_SCORE:-} # empty = the built-in default
       SEARCH_RELATIVE_SCORE: ${SEARCH_RELATIVE_SCORE:-}
-      # Query translation (German to English) by the `translate` service. Off while TRANSLATE_URL is empty; to use
-      # it set TRANSLATE_URL=http://translate:8000 and start the translate (or gpu) profile.
-      TRANSLATE_URL: ${TRANSLATE_URL:-}
     expose: ["8080"] # reachable through Traefik only
     stop_grace_period: 30s # http.shutdown_timeout is 20 s; Docker's default of 10 s would cut the draining short
     depends_on:
@@ -172,14 +163,6 @@ services:
     stop_grace_period: 30s
     volumes: ["../models:/models:ro"]
     healthcheck: *embedder-health
-    restart: unless-stopped
-
-  # Translates German search queries to English (README, "Search quality" > "Translating German queries"): Marian on
-  # the CPU, about 300 MB of memory, no GPU. It also runs with the gpu profile, so the usual command starts it.
-  translate:
-    profiles: [translate, gpu]
-    build: { context: .., dockerfile: deploy/Dockerfile.translate }
-    ports: ["${DEV_BIND_ADDR:-127.0.0.1}:8000:8000"] # no authentication: keep it on loopback
     restart: unless-stopped
 
   qdrant:
