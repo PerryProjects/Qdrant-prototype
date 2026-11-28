@@ -16,6 +16,11 @@ service Embedder {
   //   INTERNAL            inference failed
   rpc EmbedImages(EmbedImagesRequest) returns (EmbedResponse);
   rpc EmbedTexts(EmbedTextsRequest) returns (EmbedResponse);
+
+  // Translates a search query into English. Text that a language detector does not take for German comes back
+  // unchanged with translated = false. UNIMPLEMENTED when the sidecar has no translation model
+  // (InfoResponse.translation_model is empty); INVALID_ARGUMENT for empty text or more than 500 characters.
+  rpc Translate(TranslateRequest) returns (TranslateResponse);
 }
 
 message InfoRequest {}
@@ -32,6 +37,7 @@ message InfoResponse {
   uint32 max_text_batch = 7;
   uint32 max_request_items = 8;
   uint64 max_request_bytes = 9;
+  string translation_model = 10; // empty = Translate is not available
 }
 
 message EmbedImagesRequest {
@@ -58,4 +64,13 @@ message ItemResult {
 
 message Embedding {
   repeated float values = 1;
+}
+
+message TranslateRequest {
+  string text = 1;
+}
+
+message TranslateResponse {
+  string text = 1; // the English text, or the input unchanged
+  bool translated = 2;
 }

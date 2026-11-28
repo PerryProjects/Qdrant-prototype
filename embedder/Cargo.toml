@@ -12,6 +12,7 @@ cuda = ["ort/cuda"]
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+lingua = { version = "1.8", default-features = false, features = ["german", "english"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 fast_image_resize = "5"
 # load-dynamic: libonnxruntime is located at runtime via ORT_DYLIB_PATH, so the same binary

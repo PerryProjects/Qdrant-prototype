@@ -4,8 +4,10 @@ use crate::engine::{EmbedError, Engine};
 use crate::pb::{
     embedder_server::{Embedder, EmbedderServer},
     item_result::Outcome,
-    Embedding, EmbedImagesRequest, EmbedResponse, EmbedTextsRequest, InfoRequest, InfoResponse, ItemResult,
+    EmbedImagesRequest, EmbedResponse, EmbedTextsRequest, Embedding, InfoRequest, InfoResponse, ItemResult,
+    TranslateRequest, TranslateResponse,
 };
+use crate::translate::MAX_CHARS;
 use std::sync::Arc;
 use tonic::{Request, Response, Status};
 
@@ -71,6 +73,7 @@ impl Embedder for Service {
             max_text_batch: i.max_text_batch as u32,
             max_request_items: i.max_request_items as u32,
             max_request_bytes: i.max_request_bytes as u64,
+            translation_model: i.translation_model.clone(),
         }))
     }
 
@@ -86,5 +89,24 @@ impl Embedder for Service {
         self.check_count(texts.len())?;
         let results = self.engine.embed_texts(texts).await;
         self.respond(results)
+    }
+
+    async fn translate(&self, req: Request<TranslateRequest>) -> Result<Response<TranslateResponse>, Status> {
+        let translator =
+            self.engine.translator().ok_or_else(|| Status::unimplemented("this sidecar has no translation model"))?;
+        let text = req.into_inner().text.trim().to_string();
+        let chars = text.chars().count();
+        if chars == 0 || chars > MAX_CHARS {
+            return Err(Status::invalid_argument(format!("text must have 1 to {MAX_CHARS} characters")));
+        }
+        match translator.translate(text.clone()).await {
+            Ok(Some(english)) => Ok(Response::new(TranslateResponse { text: english, translated: true })),
+            Ok(None) => Ok(Response::new(TranslateResponse { text, translated: false })),
+            Err(EmbedError::Overloaded) => Err(Status::resource_exhausted("translation queue is full, retry later")),
+            Err(e) => {
+                tracing::error!(error = ?e, "translation failed");
+                Err(Status::internal("translation failed"))
+            }
+        }
     }
 }

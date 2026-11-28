@@ -4,7 +4,10 @@
 use embedder::config::{Config, Device};
 use embedder::engine::Engine;
 use embedder::grpc;
-use embedder::pb::{embedder_client::EmbedderClient, item_result::Outcome, EmbedImagesRequest, EmbedTextsRequest, InfoRequest};
+use embedder::pb::{
+    embedder_client::EmbedderClient, item_result::Outcome, EmbedImagesRequest, EmbedTextsRequest, InfoRequest,
+    TranslateRequest,
+};
 use image::{ImageFormat, Rgb, RgbImage};
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -36,6 +39,9 @@ fn config() -> Config {
         batch_max_wait_ms: 20,
         max_request_items: 5,
         max_request_bytes: 64 * 1024,
+        translate_model_dir: None,
+        german_threshold: 0.5,
+        translate_threads: 1,
     }
 }
 
@@ -49,13 +55,8 @@ fn norm(v: &[f32]) -> f32 {
     v.iter().map(|x| x * x).sum::<f32>().sqrt()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn grpc_api() {
-    if std::env::var("ORT_DYLIB_PATH").is_err() {
-        eprintln!("ORT_DYLIB_PATH not set; skipping");
-        return;
-    }
-    let engine = Arc::new(Engine::load(config()).expect("load"));
+async fn serve(cfg: Config) -> EmbedderClient<tonic::transport::Channel> {
+    let engine = Arc::new(Engine::load(cfg).expect("load"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(
@@ -63,13 +64,27 @@ async fn grpc_api() {
             .add_service(grpc::server(engine))
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
-    let mut client = EmbedderClient::connect(format!("http://{addr}")).await.expect("connect");
+    EmbedderClient::connect(format!("http://{addr}")).await.expect("connect")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grpc_api() {
+    if std::env::var("ORT_DYLIB_PATH").is_err() {
+        eprintln!("ORT_DYLIB_PATH not set; skipping");
+        return;
+    }
+    let mut client = serve(config()).await;
 
     // GetInfo
     let info = client.get_info(InfoRequest {}).await.unwrap().into_inner();
     assert_eq!((info.model.as_str(), info.dim), ("tiny-grpc", 8));
     assert_eq!((info.max_image_batch, info.max_text_batch, info.max_request_items), (4, 4, 5));
     assert_eq!(info.image_size, 16);
+    assert_eq!(info.translation_model, "");
+
+    // Translate without a translation model.
+    let e = client.translate(TranslateRequest { text: "Hund am Strand".into() }).await.unwrap_err();
+    assert_eq!(e.code(), Code::Unimplemented, "{e}");
 
     // EmbedTexts: order kept, per-item error for the empty text, vectors normalized.
     let resp = client
@@ -94,7 +109,9 @@ async fn grpc_api() {
         .into_inner();
     assert!(matches!(resp.results[0].outcome, Some(Outcome::Embedding(_))));
     match &resp.results[1].outcome {
-        Some(Outcome::InvalidInput(m)) => assert!(m.contains("decode") || m.contains("format"), "{m}"),
+        Some(Outcome::InvalidInput(m)) => {
+            assert!(m.contains("decode") || m.contains("format"), "{m}")
+        }
         other => panic!("slot 1: {other:?}"),
     }
     assert!(matches!(resp.results[2].outcome, Some(Outcome::Embedding(_))));
@@ -110,10 +127,7 @@ async fn grpc_api() {
     assert!(e.message().contains("too many"));
 
     // Requests above max_request_bytes are rejected rather than buffered.
-    let e = client
-        .embed_images(EmbedImagesRequest { images: vec![vec![0u8; 100 * 1024]] })
-        .await
-        .unwrap_err();
+    let e = client.embed_images(EmbedImagesRequest { images: vec![vec![0u8; 100 * 1024]] }).await.unwrap_err();
     assert_ne!(e.code(), Code::Ok);
 
     // Concurrent clients are all served (and share ONNX calls).
@@ -127,4 +141,29 @@ async fn grpc_api() {
     for t in tasks {
         assert_eq!(t.await.unwrap().results.len(), 1);
     }
+}
+
+/// Also needs TRANSLATE_MODEL_DIR (e.g. models/opus-mt-de-en).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grpc_translate() {
+    let (Ok(_), Ok(dir)) = (std::env::var("ORT_DYLIB_PATH"), std::env::var("TRANSLATE_MODEL_DIR")) else {
+        eprintln!("ORT_DYLIB_PATH or TRANSLATE_MODEL_DIR not set; skipping");
+        return;
+    };
+    let mut cfg = config();
+    cfg.translate_model_dir = Some(dir.into());
+    let mut client = serve(cfg).await;
+    assert_ne!(client.get_info(InfoRequest {}).await.unwrap().into_inner().translation_model, "");
+
+    let r = client.translate(TranslateRequest { text: " Hund am Strand ".into() }).await.unwrap().into_inner();
+    assert!(r.translated && r.text.contains("beach"), "{r:?}");
+    let r = client.translate(TranslateRequest { text: "barn".into() }).await.unwrap().into_inner();
+    assert!(!r.translated && r.text == "barn", "{r:?}");
+
+    for text in ["  ".to_string(), "a".repeat(501)] {
+        let e = client.translate(TranslateRequest { text }).await.unwrap_err();
+        assert_eq!(e.code(), Code::InvalidArgument, "{e}");
+    }
+    // 500 characters are allowed (umlauts count as one).
+    assert!(client.translate(TranslateRequest { text: "ä".repeat(500) }).await.is_ok());
 }

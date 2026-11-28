@@ -42,6 +42,13 @@ pub struct Config {
     /// Limits for one gRPC request.
     pub max_request_items: usize,
     pub max_request_bytes: usize,
+    /// Marian opus-mt-de-en ONNX export for German -> English query translation; `None` = translation off.
+    pub translate_model_dir: Option<PathBuf>,
+    /// Text is translated only if the language detector's German confidence is at least this (0..1).
+    pub german_threshold: f64,
+    /// ONNX Runtime threads of the translation model; 0 = ONNX Runtime default (all cores, slower than 2-4 for
+    /// a single query).
+    pub translate_threads: usize,
 }
 
 fn env_opt(key: &str) -> Option<String> {
@@ -58,10 +65,7 @@ where
 {
     match env_opt(key) {
         None => Ok(default),
-        Some(v) => v
-            .trim()
-            .parse::<T>()
-            .map_err(|e| anyhow::anyhow!("{key}={v:?}: {e}")),
+        Some(v) => v.trim().parse::<T>().map_err(|e| anyhow::anyhow!("{key}={v:?}: {e}")),
     }
 }
 
@@ -125,6 +129,9 @@ impl Config {
             batch_max_wait_ms: parse_env("BATCH_MAX_WAIT_MS", 5)?,
             max_request_items: parse_env("MAX_REQUEST_ITEMS", 64)?,
             max_request_bytes: parse_env("MAX_REQUEST_BYTES", 128 * 1024 * 1024)?,
+            translate_model_dir: env_opt("TRANSLATE_MODEL_DIR").map(|d| model_dir.join(d)),
+            german_threshold: parse_env("GERMAN_THRESHOLD", 0.5)?,
+            translate_threads: parse_env("TRANSLATE_THREADS", 2)?,
         })
     }
 }

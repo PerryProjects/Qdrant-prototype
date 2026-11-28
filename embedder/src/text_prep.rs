@@ -19,8 +19,7 @@ pub struct Encoded {
 
 impl TextEncoder {
     pub fn from_file(path: &Path, max_len: usize, lowercase: bool, pad_id: Option<u32>) -> Result<Self> {
-        let tokenizer = Tokenizer::from_file(path)
-            .map_err(|e| anyhow!("loading tokenizer {}: {e}", path.display()))?;
+        let tokenizer = Tokenizer::from_file(path).map_err(|e| anyhow!("loading tokenizer {}: {e}", path.display()))?;
         Self::new(tokenizer, max_len, lowercase, pad_id)
     }
 
@@ -29,10 +28,7 @@ impl TextEncoder {
         // defaults are baked into tokenizer.json.
         tokenizer.with_padding(None);
         tokenizer
-            .with_truncation(Some(TruncationParams {
-                max_length: max_len,
-                ..Default::default()
-            }))
+            .with_truncation(Some(TruncationParams { max_length: max_len, ..Default::default() }))
             .map_err(|e| anyhow!("configuring truncation: {e}"))?;
         let pad_id = pad_id
             .or_else(|| tokenizer.token_to_id("<pad>"))
@@ -43,10 +39,7 @@ impl TextEncoder {
 
     pub fn encode(&self, text: &str) -> Result<Encoded> {
         let text = if self.lowercase { text.to_lowercase() } else { text.to_string() };
-        let enc = self
-            .tokenizer
-            .encode(text.as_str(), true)
-            .map_err(|e| anyhow!("tokenizing: {e}"))?;
+        let enc = self.tokenizer.encode(text.as_str(), true).map_err(|e| anyhow!("tokenizing: {e}"))?;
         let mut ids: Vec<i64> = enc.get_ids().iter().map(|&i| i as i64).collect();
         ids.truncate(self.max_len);
         let real = ids.len();

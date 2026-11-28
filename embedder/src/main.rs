@@ -20,6 +20,7 @@ async fn main() -> Result<()> {
         model = %engine.info.model,
         image_batch = engine.info.max_image_batch,
         text_batch = engine.info.max_text_batch,
+        translation = %engine.info.translation_model,
         "models ready"
     );
 
@@ -27,7 +28,8 @@ async fn main() -> Result<()> {
     // SIGTERM is what Docker and Kubernetes send; as PID 1 the process would otherwise ignore it and be killed
     // after the grace period, cutting in-flight requests.
     tokio::spawn(async move {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+        let mut term =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = term.recv() => {}
@@ -46,6 +48,8 @@ async fn main() -> Result<()> {
         .serve_with_shutdown(grpc_addr, wait(stop_rx));
 
     // If either server fails (e.g. the gRPC port is taken) the process exits instead of staying half-alive.
-    tokio::try_join!(async { http.await.map_err(anyhow::Error::from) }, async { grpc.await.map_err(anyhow::Error::from) })?;
+    tokio::try_join!(async { http.await.map_err(anyhow::Error::from) }, async {
+        grpc.await.map_err(anyhow::Error::from)
+    })?;
     Ok(())
 }

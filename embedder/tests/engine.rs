@@ -38,6 +38,9 @@ fn cfg(text_model: &str, max_len: usize) -> Config {
         batch_max_wait_ms: 100,
         max_request_items: 64,
         max_request_bytes: 1 << 20,
+        translate_model_dir: None,
+        german_threshold: 0.5,
+        translate_threads: 1,
     }
 }
 

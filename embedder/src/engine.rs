@@ -9,6 +9,7 @@ use crate::config::{Config, Device};
 use crate::{
     image_prep,
     text_prep::{Encoded, TextEncoder},
+    translate::Translator,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use ort::{
@@ -43,6 +44,8 @@ pub struct Info {
     pub max_text_batch: usize,
     pub max_request_items: usize,
     pub max_request_bytes: usize,
+    /// Empty = translation off.
+    pub translation_model: String,
 }
 
 /// Errors caused by the caller's input (-> permanent) as opposed to internal failures.
@@ -122,7 +125,10 @@ impl<I: Send + 'static> Batcher<I> {
         Self { tx, stats }
     }
 
-    fn submit(&self, input: I) -> std::result::Result<oneshot::Receiver<std::result::Result<Vec<f32>, String>>, EmbedError> {
+    fn submit(
+        &self,
+        input: I,
+    ) -> std::result::Result<oneshot::Receiver<std::result::Result<Vec<f32>, String>>, EmbedError> {
         let (reply, rx) = oneshot::channel();
         self.tx.try_send(Job { input, reply }).map_err(|e| match e {
             mpsc::TrySendError::Full(_) => EmbedError::Overloaded,
@@ -141,7 +147,13 @@ impl<I: Send + 'static> Batcher<I> {
     }
 }
 
-fn batch_loop<I>(rx: mpsc::Receiver<Job<I>>, mut runner: impl Runner<I>, max_batch: usize, max_wait: Duration, stats: Arc<Stats>) {
+fn batch_loop<I>(
+    rx: mpsc::Receiver<Job<I>>,
+    mut runner: impl Runner<I>,
+    max_batch: usize,
+    max_wait: Duration,
+    stats: Arc<Stats>,
+) {
     while let Ok(first) = rx.recv() {
         let mut jobs = vec![first];
         if max_batch > 1 {
@@ -199,12 +211,8 @@ fn ort_err<E: std::fmt::Display>(ctx: &'static str) -> impl FnOnce(E) -> anyhow:
 
 /// Extracts a `[batch, D]` float output as one row per batch item.
 fn extract_rows(outputs: &ort::session::SessionOutputs<'_>, name: &str, batch: usize) -> Result<Vec<Vec<f32>>> {
-    let value = outputs
-        .get(name)
-        .ok_or_else(|| anyhow!("output {name:?} missing from inference result"))?;
-    let (shape, data) = value
-        .try_extract_tensor::<f32>()
-        .map_err(ort_err("reading output tensor"))?;
+    let value = outputs.get(name).ok_or_else(|| anyhow!("output {name:?} missing from inference result"))?;
+    let (shape, data) = value.try_extract_tensor::<f32>().map_err(ort_err("reading output tensor"))?;
     let dims: Vec<i64> = shape.iter().copied().collect();
     let d = match dims.as_slice() {
         [b, d] if *b as usize == batch && *d > 0 => *d as usize,
@@ -228,10 +236,7 @@ impl Runner<Vec<f32>> for VisionRunner {
         let flat: Vec<f32> = inputs.iter().flat_map(|v| v.iter().copied()).collect();
         let tensor = Tensor::from_array(([b as i64, 3, self.size, self.size], flat.into_boxed_slice()))
             .map_err(ort_err("building pixel tensor"))?;
-        let outputs = self
-            .session
-            .run(ort::inputs!["pixel_values" => tensor])
-            .map_err(ort_err("vision inference"))?;
+        let outputs = self.session.run(ort::inputs!["pixel_values" => tensor]).map_err(ort_err("vision inference"))?;
         extract_rows(&outputs, &self.output, b)
     }
 }
@@ -247,17 +252,17 @@ impl Runner<Encoded> for TextRunner {
         let b = inputs.len();
         let len = inputs[0].input_ids.len() as i64;
         let ids: Vec<i64> = inputs.iter().flat_map(|e| e.input_ids.iter().copied()).collect();
-        let ids = Tensor::from_array(([b as i64, len], ids.into_boxed_slice())).map_err(ort_err("building input_ids tensor"))?;
+        let ids = Tensor::from_array(([b as i64, len], ids.into_boxed_slice()))
+            .map_err(ort_err("building input_ids tensor"))?;
         let outputs = if self.feeds_mask {
             let mask: Vec<i64> = inputs.iter().flat_map(|e| e.attention_mask.iter().copied()).collect();
-            let mask = Tensor::from_array(([b as i64, len], mask.into_boxed_slice())).map_err(ort_err("building attention_mask tensor"))?;
+            let mask = Tensor::from_array(([b as i64, len], mask.into_boxed_slice()))
+                .map_err(ort_err("building attention_mask tensor"))?;
             self.session
                 .run(ort::inputs!["input_ids" => ids, "attention_mask" => mask])
                 .map_err(ort_err("text inference"))?
         } else {
-            self.session
-                .run(ort::inputs!["input_ids" => ids])
-                .map_err(ort_err("text inference"))?
+            self.session.run(ort::inputs!["input_ids" => ids]).map_err(ort_err("text inference"))?
         };
         extract_rows(&outputs, &self.output, b)
     }
@@ -276,24 +281,21 @@ fn pick_output(session: &Session, wanted: &Option<String>, what: &str) -> Result
             return Ok(p.to_string());
         }
     }
-    names
-        .first()
-        .map(|s| s.to_string())
-        .ok_or_else(|| anyhow!("{what}: model has no outputs"))
+    names.first().map(|s| s.to_string()).ok_or_else(|| anyhow!("{what}: model has no outputs"))
 }
 
 static ENV: OnceLock<ort::environment::Environment> = OnceLock::new();
 
 /// ONNX Runtime allows exactly one environment per process, so it is created once and
 /// shared. The execution providers of the first call win.
-fn environment(cfg: &Config) -> Result<&'static ort::environment::Environment> {
+pub fn environment(device: Device, cuda_device_id: i32) -> Result<&'static ort::environment::Environment> {
     if let Some(env) = ENV.get() {
         return Ok(env);
     }
     let mut builder = ort::init().with_name("embedder");
-    if cfg.device == Device::Cuda {
+    if device == Device::Cuda {
         // error_on_failure: do not silently fall back to CPU when a GPU was requested.
-        builder = builder.with_execution_providers([cuda_ep(cfg.cuda_device_id)?]);
+        builder = builder.with_execution_providers([cuda_ep(cuda_device_id)?]);
     }
     let env = builder
         .build()
@@ -301,17 +303,26 @@ fn environment(cfg: &Config) -> Result<&'static ort::environment::Environment> {
     Ok(ENV.get_or_init(|| env))
 }
 
-fn load_session(env: &ort::environment::Environment, path: &std::path::Path, threads: usize) -> Result<Session> {
+/// `cpu_only` ignores the execution providers of the environment (CUDA in a GPU sidecar).
+pub(crate) fn load_session(
+    env: &ort::environment::Environment,
+    path: &std::path::Path,
+    threads: usize,
+    cpu_only: bool,
+) -> Result<Session> {
     let mut builder = Session::builder(env)
         .map_err(ort_err("creating session builder"))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(ort_err("setting optimization level"))?;
+    if cpu_only {
+        builder = builder
+            .with_no_environment_execution_providers()
+            .map_err(ort_err("disabling environment execution providers"))?;
+    }
     if threads > 0 {
         builder = builder.with_intra_threads(threads).map_err(ort_err("setting threads"))?;
     }
-    builder
-        .commit_from_file(path)
-        .map_err(|e| anyhow!("loading model {}: {e}", path.display()))
+    builder.commit_from_file(path).map_err(|e| anyhow!("loading model {}: {e}", path.display()))
 }
 
 /// Deterministic non-constant pattern in [-1, 1]; `seed` makes two probe images differ.
@@ -356,6 +367,7 @@ pub struct Engine {
     text: Batcher<Encoded>,
     encoder: TextEncoder,
     preprocess_slots: Arc<Semaphore>,
+    translator: Option<Translator>,
     pub info: Info,
 }
 
@@ -363,10 +375,10 @@ impl Engine {
     /// Blocking: loads the models, probes them and starts the inference threads. Must be called
     /// from a context where blocking is fine (`spawn_blocking` or a plain thread).
     pub fn load(cfg: Config) -> Result<Self> {
-        let env = environment(&cfg)?;
+        let env = environment(cfg.device, cfg.cuda_device_id)?;
 
-        let vision_session = load_session(env, &cfg.vision_model, cfg.intra_threads)?;
-        let text_session = load_session(env, &cfg.text_model, cfg.intra_threads)?;
+        let vision_session = load_session(env, &cfg.vision_model, cfg.intra_threads, false)?;
+        let text_session = load_session(env, &cfg.text_model, cfg.intra_threads, false)?;
         let text_inputs: Vec<String> = text_session.inputs().iter().map(|i| i.name().to_string()).collect();
         if !text_inputs.iter().any(|n| n == "input_ids") {
             bail!("text model must have an `input_ids` input; found {text_inputs:?}");
@@ -395,7 +407,8 @@ impl Engine {
         // Probe both towers once (single item): determines the embedding size and fails fast if the
         // towers do not agree (e.g. mismatched exports).
         let img_probe = probe_pixels(cfg.image_size, 0.0);
-        let img_single = l2_normalize(vision.run(std::slice::from_ref(&img_probe))?.remove(0)).context("vision probe")?;
+        let img_single =
+            l2_normalize(vision.run(std::slice::from_ref(&img_probe))?.remove(0)).context("vision probe")?;
         let txt_probe = encoder.encode("probe")?;
         let txt_single = l2_normalize(text.run(std::slice::from_ref(&txt_probe))?.remove(0)).context("text probe")?;
         if img_single.len() != txt_single.len() {
@@ -407,8 +420,28 @@ impl Engine {
         }
         let dim = img_single.len();
 
-        let image_batch = effective_batch("vision", cfg.max_batch_size, &mut vision, &img_single, img_probe, probe_pixels(cfg.image_size, 1.7));
-        let text_batch = effective_batch("text", cfg.max_batch_size, &mut text, &txt_single, txt_probe, encoder.encode("a second, different probe text")?);
+        let image_batch = effective_batch(
+            "vision",
+            cfg.max_batch_size,
+            &mut vision,
+            &img_single,
+            img_probe,
+            probe_pixels(cfg.image_size, 1.7),
+        );
+        let text_batch = effective_batch(
+            "text",
+            cfg.max_batch_size,
+            &mut text,
+            &txt_single,
+            txt_probe,
+            encoder.encode("a second, different probe text")?,
+        );
+
+        let translator = cfg
+            .translate_model_dir
+            .as_deref()
+            .map(|dir| Translator::load(env, dir, cfg.translate_threads, cfg.german_threshold))
+            .transpose()?;
 
         let wait = Duration::from_millis(cfg.batch_max_wait_ms);
         let info = Info {
@@ -421,6 +454,12 @@ impl Engine {
             max_text_batch: text_batch,
             max_request_items: cfg.max_request_items,
             max_request_bytes: cfg.max_request_bytes,
+            translation_model: cfg
+                .translate_model_dir
+                .as_deref()
+                .and_then(|d| d.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         };
         let slots = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
         Ok(Engine {
@@ -428,9 +467,15 @@ impl Engine {
             text: Batcher::spawn("text", text, text_batch, wait, TEXT_QUEUE_CAPACITY),
             encoder,
             preprocess_slots: Arc::new(Semaphore::new(slots)),
+            translator,
             info,
             cfg,
         })
+    }
+
+    /// `None` when translation is off (TRANSLATE_MODEL_DIR not set).
+    pub fn translator(&self) -> Option<&Translator> {
+        self.translator.as_ref()
     }
 
     pub fn image_stats(&self) -> (u64, u64, u64) {
@@ -475,10 +520,7 @@ impl Engine {
             let submitted = if text.trim().is_empty() {
                 Err(EmbedError::BadInput("text must not be empty".into()))
             } else {
-                self.encoder
-                    .encode(&text)
-                    .map_err(EmbedError::Internal)
-                    .and_then(|enc| self.text.submit(enc))
+                self.encoder.encode(&text).map_err(EmbedError::Internal).and_then(|enc| self.text.submit(enc))
             };
             set.spawn(async move {
                 let result = match submitted {
@@ -507,9 +549,7 @@ async fn collect_in_order(
             Err(e) => tracing::error!(error = %e, "embedding task panicked"),
         }
     }
-    out.into_iter()
-        .map(|r| r.unwrap_or_else(|| Err(EmbedError::Internal(anyhow!("embedding task failed")))))
-        .collect()
+    out.into_iter().map(|r| r.unwrap_or_else(|| Err(EmbedError::Internal(anyhow!("embedding task failed"))))).collect()
 }
 
 #[cfg(feature = "cuda")]

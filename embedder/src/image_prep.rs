@@ -26,12 +26,7 @@ impl std::fmt::Display for DecodeError {
 impl std::error::Error for DecodeError {}
 
 /// Returns `3 * size * size` floats in CHW order.
-pub fn preprocess(
-    bytes: &[u8],
-    size: u32,
-    mean: [f32; 3],
-    std: [f32; 3],
-) -> Result<Vec<f32>, DecodeError> {
+pub fn preprocess(bytes: &[u8], size: u32, mean: [f32; 3], std: [f32; 3]) -> Result<Vec<f32>, DecodeError> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| DecodeError(format!("cannot detect image format: {e}")))?;
@@ -44,16 +39,14 @@ pub fn preprocess(
     limits.max_alloc = Some(MAX_ALLOC);
     reader.limits(limits);
 
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|e| DecodeError(format!("cannot decode image: {e}")))?;
+    let mut decoder = reader.into_decoder().map_err(|e| DecodeError(format!("cannot decode image: {e}")))?;
     let (w, h) = decoder.dimensions();
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
         return Err(DecodeError(format!("image too large ({w}x{h}); at most {MAX_PIXELS} pixels are supported")));
     }
     let orientation = decoder.orientation().ok();
-    let mut img = image::DynamicImage::from_decoder(decoder)
-        .map_err(|e| DecodeError(format!("cannot decode image: {e}")))?;
+    let mut img =
+        image::DynamicImage::from_decoder(decoder).map_err(|e| DecodeError(format!("cannot decode image: {e}")))?;
     if let Some(o) = orientation {
         img.apply_orientation(o);
     }
@@ -64,9 +57,7 @@ pub fn preprocess(
         .map_err(|e| DecodeError(format!("unexpected image buffer: {e}")))?;
     let mut dst = Image::new(size, size, PixelType::U8x3);
     let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
-    Resizer::new()
-        .resize(&src, &mut dst, &opts)
-        .map_err(|e| DecodeError(format!("resizing failed: {e}")))?;
+    Resizer::new().resize(&src, &mut dst, &opts).map_err(|e| DecodeError(format!("resizing failed: {e}")))?;
 
     let plane = (size * size) as usize;
     let mut out = vec![0f32; 3 * plane];
