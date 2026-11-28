@@ -66,7 +66,7 @@ imgsearch user create --email … [--role user|admin] [--password-stdin]
 
 Recorded with the real binary, SigLIP 2 Base (224 px, CPU), a Qdrant Cloud cluster (Qdrant 1.20.2), Postgres 19,
 RabbitMQ and MinIO. The 73 photos are in `docs/demo-images/` (Wikimedia Commons, at most 720 px; authors and licences
-in `docs/demo-images/CREDITS.adoc`). The first two recordings use 19 of them, the third all 73. The UI is in German.
+in `docs/demo-images/CREDITS.adoc`). The first two recordings use 19 of them, the next two all 73. The UI is in German.
 
 .Sign in, upload 19 photos, watch the status change to "indexiert", browse the library
 image::docs/img/ui-upload.gif[Upload and indexing,800]
@@ -76,6 +76,14 @@ image::docs/img/ui-search.gif[Text search,800]
 
 .A larger library: scroll and page through 73 photos, search across all of them, and the admin page
 image::docs/img/ui-library.gif[Library, search and admin,760]
+
+.The same meaning in different words and languages finds the same photos: "Hund", "dog", "a good boy", "chien"; "Blume", "blossom", "something that blooms", "fleur"; "Vogel", "bird", "oiseau", "a flying animal with feathers"
+image::docs/img/ui-similar.gif[Similar queries, similar results,760]
+
+Paraphrases are not perfect. Over the 73 photos the result sets of the four dog queries above overlap almost
+completely, and the six flower phrasings give the same four photos. But "ein Vierbeiner" ("a four-legged one")
+finds no dog at all (an eagle, a deer and a guitar instead), and a vague "something that flies" lists a swan, a parrot
+and a balloon but not every flying thing.
 
 .CLI: create a user, register existing S3 objects and queue them for indexing (typing is simulated, output is real)
 image::docs/img/cli.gif[CLI,800]

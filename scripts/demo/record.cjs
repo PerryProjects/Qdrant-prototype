@@ -6,7 +6,7 @@
 //   BASE=http://localhost:8080 EMAIL=admin@example.com PASSWORD=… IMAGES=docs/demo-images OUT=./demo-videos \
 //     node scripts/demo/record.cjs
 //
-// SCENARIOS=upload,search (default) or library selects what is recorded; each writes OUT/<name>.webm. Convert
+// SCENARIOS=upload,search (default), library or similar selects what is recorded; each writes OUT/<name>.webm. Convert
 // them to GIFs with scripts/demo/to-gif.sh. ONLY is a regular expression for the file names the upload scenario
 // uses; the upload and search recordings in the README used the first 19 photos:
 //   ONLY='^(dog-|car-|tool-|beach-1|bicycle-1|cat-1|food-pizza|mountain-lake|sailboat-1)'
@@ -142,6 +142,33 @@ async function library(page) {
   await page.waitForTimeout(1500)
 }
 
+// Different words, languages and descriptions for the same thing should find the same pictures.
+const SIMILAR = [
+  ['Hund', 'dog', 'a good boy', 'chien'],
+  ['Blume', 'blossom', 'something that blooms', 'fleur'],
+  ['Vogel', 'bird', 'oiseau', 'a flying animal with feathers'],
+]
+
+async function similar(page) {
+  await page.goto(BASE + '/')
+  await page.waitForSelector('#q')
+  await page.waitForTimeout(800)
+  for (const group of SIMILAR) {
+    for (const q of group) {
+      await page.fill('#q', '')
+      await type(page, '#q', q)
+      await click(page, page.locator('button:has-text("Suchen")'))
+      await page.waitForURL((u) => u.searchParams.get('q') === q)
+      await page.waitForFunction(() => {
+        const p = document.querySelector('.status p')
+        return p && !/Suche läuft/.test(p.textContent)
+      })
+      await page.waitForTimeout(1500)
+    }
+    await page.waitForTimeout(400)
+  }
+}
+
 async function search(page) {
   // already signed in (stored refresh cookie): the app restores the session silently
   await page.goto(BASE + '/')
@@ -174,6 +201,7 @@ async function search(page) {
   await ctx.close()
   if (wanted.includes('search')) await scenario(browser, 'search', search, state)
   if (wanted.includes('library')) await scenario(browser, 'library', library, state)
+  if (wanted.includes('similar')) await scenario(browser, 'similar', similar, state)
   fs.rmSync(state)
   await browser.close()
 })().catch((e) => {
