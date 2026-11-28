@@ -98,12 +98,16 @@ async function search(page) {
   await page.goto(BASE + '/')
   await page.waitForSelector('#q')
   await page.waitForTimeout(800)
-  for (const q of ['ein Hund am Strand', 'red sports car', 'Werkzeug']) {
+  for (const q of ['ein Hund am Strand', 'red sport car', 'Werkzeug', 'Elefant']) {
     await page.fill('#q', '')
     await type(page, '#q', q)
     await page.waitForTimeout(300)
     await click(page, page.locator('button:has-text("Suchen")'))
-    await page.waitForSelector('.grid li')
+    await page.waitForURL((u) => u.searchParams.get('q') === q)
+    await page.waitForFunction(() => {
+      const p = document.querySelector('.status p')
+      return p && !/Suche läuft/.test(p.textContent)
+    })
     await page.waitForTimeout(2400)
   }
 }

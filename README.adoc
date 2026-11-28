@@ -71,7 +71,7 @@ RabbitMQ and MinIO. The 19 photos are in `docs/demo-images/` (Wikimedia Commons;
 .Sign in, upload 19 photos, watch the status change to "indexiert", browse the library
 image::docs/img/ui-upload.gif[Upload and indexing,800]
 
-.Text search in German and English: "ein Hund am Strand", "red sports car", "Werkzeug"
+.Text search in German and English: "ein Hund am Strand", "red sport car", "Werkzeug", and "Elefant" (nothing in the library matches)
 image::docs/img/ui-search.gif[Text search,800]
 
 .CLI: create a user, register existing S3 objects and queue them for indexing (typing is simulated, output is real)
@@ -149,7 +149,7 @@ embedded and served at `GET /api/v1/openapi.json`. A test compares the router wi
 Lint::
 `task lint:go` builds golangci-lint with the project's Go version, because a binary built with an older Go refuses to
 load a Go 1.27 module. `.golangci.yml` is the maratori config with two changes (goimports module prefix, swaggo
-formatter enabled). There are six `//nolint` directives, each with a reason.
+formatter enabled). Every `//nolint` directive names the linter and gives a reason.
 
 == API
 
@@ -210,6 +210,9 @@ No state lives in the process: tokens, rate-limit counters, jobs and data are in
 * Every replica has its own DB pool (`postgres.max_open_conns`, default 25); replicas × pool must stay below
   `max_connections`.
 * Workers are competing consumers and jobs are idempotent. A worker that loses RabbitMQ exits and must be restarted.
+  On SIGTERM a batch that is already running finishes and is acknowledged. A down sidecar or Qdrant, or a changed
+  model, puts the job back with the retry delay without using up an attempt, so an outage never turns into `failed`
+  images; any other error counts as an attempt.
 * Uploads above 8 MiB spill to `os.TempDir()`; with a read-only root filesystem mount a writable `/tmp`.
 * The Compose Traefik config points at the single service name `api`. Scaling `api` there relies on Docker's DNS
   round robin and has not been tried.
@@ -270,6 +273,14 @@ validates only what it needs. The defaults live in `internal/config/load.go`.
 | `10`
 | per client IP, shared by all replicas; `0` disables
 
+| `search.min_score`, `search.relative_score`
+| `0.07`, `0.6`
+| drop hits below this cosine similarity, or below this fraction of the best hit; `0` turns each off (see <<Search quality>>)
+
+| `search.cache_size`
+| `1000`
+| query embeddings kept in memory; `0` turns the cache off
+
 | `worker.batch_size`, `batch_wait`, `concurrency`
 | `8`, `100ms`, `2`
 |
@@ -278,6 +289,33 @@ validates only what it needs. The defaults live in `internal/config/load.go`.
 | `5`, `30s`
 | after the last attempt a job is `failed`
 |===
+
+== Search quality
+
+Measured on 177 labelled images (Food-101, Oxford pets, Stanford Cars, Oxford Flowers and the demo photos) with 53
+German and English queries plus 16 queries for things that are not in the set, using SigLIP 2 Base through the real
+sidecar (`scripts/eval/`, rerun it for another model or your own images):
+
+* Ranking is good (mean average precision 0.98; 0.999 for English, 0.95 for German single words). Plain queries are
+  best: wrapping them in "a photo of …" lowered it to 0.88, so queries are sent as typed.
+* Returning the nearest `limit` images for every query is what made a drill show up for "red sport car": precision was
+  8%. `search.min_score` (cosine 0.07) together with `search.relative_score` (0.6 of the best hit) gives 96% precision
+  at 91% recall, and 88% of queries for something not in the library (elephant, spaceship, piano, …) return nothing.
+* Scores are cosine similarities, whose scale belongs to the model. The defaults are tuned for SigLIP 2 Base; for
+  another model set both to `0` and measure first. The labelled set is small, so treat the exact numbers as a guide.
+* int8-quantized ONNX models (`*_int8.onnx`) run 2.3x faster but changed the embeddings too much (mean cosine to the
+  fp32 vectors 0.78, mean average precision 0.98 -> 0.91), so fp32 stays.
+* A repeated query takes 2 ms instead of 63 ms thanks to the embedding cache; embedding the text dominates a search.
+
+== Qdrant
+
+New collections store vectors as `float16`: 58% less memory than float32 in a 50,000 × 768 test (720 MB instead of
+1731 MB resident after a restart) with the same recall (0.998 vs 0.995 against exact search) and latency (1.7 ms). On
+the real 177 embeddings the top result was identical for all 213 test texts (the 53 queries, templated variants and
+negatives). Scalar int8 quantization (recall 0.90) and
+binary quantization (0.51) lost recall on the same data and are not used. The client keeps up to 32 idle connections
+and asks only for IDs and scores. Existing collections keep their vector type. The test data are synthetic
+(combinations of real embeddings); measure with your own images before relying on the memory figure.
 
 == Sidecar
 
@@ -293,7 +331,9 @@ not fail the batch. The Go client splits large batches by item count and bytes.
 
 Batching happens twice: the worker sends up to `worker.batch_size` images in one call, and the sidecar merges
 concurrent requests into one ONNX run (`MAX_BATCH_SIZE`, `BATCH_MAX_WAIT_MS`). At startup it checks that a two-item
-batch matches the single-item result (cosine ≥ 0.999) and falls back to batch size 1 otherwise. Model files and
+batch matches the single-item result (cosine ≥ 0.999) and falls back to batch size 1 otherwise. Images are decoded
+and resized in parallel (SIMD resize: about 35% less time per 12 MP photo than before); photos above 64 megapixels are
+rejected as invalid input. The sidecar stops on SIGTERM. Model files and
 preprocessing are configured through environment variables (`MODEL_DIR`, `IMAGE_SIZE`, `DEVICE`, …; see
 `embedder/src/config.rs`).
 
@@ -307,8 +347,12 @@ changes, use a new `QDRANT_COLLECTION`.
 
 Run locally without Docker:
 
-* 100+ Go tests with `-race`, including integration tests against Postgres 19 (Alpine and Debian builds), RabbitMQ and MinIO; golangci-lint
-  (0 findings), clippy and vue-tsc.
+* 100+ Go tests with `-race`, including integration tests against Postgres 19 (Alpine and Debian builds), RabbitMQ and
+  MinIO, and a Qdrant Cloud cluster (1.20.2); golangci-lint (0 findings), clippy and vue-tsc.
+* A code review (a separate reviewer read the whole repository) found 15 points. The ones confirmed in the code are
+  fixed with a test each: SIGTERM cancelling running jobs, outages counted as failed attempts, internal errors shown to
+  users, every private address trusted for `X-Forwarded-For`, refresh sharing the login rate limit, and the sidecar
+  ignoring SIGTERM.
 * Atlas with the official community binary (v1.4.1, extracted from `arigaio/atlas:latest-community`): validate,
   apply, repeat apply, status, diff, and detection of an edited migration.
 * Two API replicas and several workers on one machine against the same backends: concurrent bootstrap, token
@@ -343,6 +387,17 @@ Not verified:
 * HTTPS (secure cookie, HSTS), throughput and load behaviour, Firefox/Safari.
 
 == Known limits
+
+From the same review, not fixed yet:
+
+* Reindex publishes one confirmed message per image inside the HTTP request, so a very large library (around 10^5
+  images) can hit the request's write timeout. It should become a background job.
+* The RabbitMQ publisher holds its lock while it dials, so a broker outage stalls uploads and retries for up to the
+  dial timeout (30 s) instead of failing fast.
+* A refresh token's 7 days renew on every rotation, so an active session never expires. There is no absolute cap.
+* There are no per-user limits on `/search` (one sidecar call each) and uploads, and no memory limits in Compose.
+* Logout racing a refresh of the same session may be treated as token reuse and end all of that user's sessions
+  (the reviewer was unsure; not reproduced).
 
 * All signed-in users see all images; the owner is stored but not used for filtering.
 * Access tokens cannot be revoked before they expire (15 min). A disabled user can no longer refresh.
