@@ -2,8 +2,7 @@
 // Records the demo videos of the web UI (login, upload, search) with Playwright. Needs a running stack
 // with an empty library, e.g. the Compose stack or `bin/imgsearch serve` + `worker`.
 //
-//   python3 scripts/demo/make-images.py ./demo-images
-//   BASE=http://localhost:8080 EMAIL=admin@example.com PASSWORD=… IMAGES=./demo-images OUT=./demo-videos \
+//   BASE=http://localhost:8080 EMAIL=admin@example.com PASSWORD=… IMAGES=docs/demo-images OUT=./demo-videos \
 //     node scripts/demo/record.cjs
 //
 // Output: OUT/upload.webm and OUT/search.webm. Convert them to GIFs with scripts/demo/to-gif.sh.
@@ -76,7 +75,11 @@ async function upload(page) {
   await click(page, page.locator('nav a', { hasText: 'Hochladen' }))
   await page.waitForSelector('#files')
   await page.waitForTimeout(800)
-  const files = fs.readdirSync(IMAGES).sort().map((f) => path.join(IMAGES, f))
+  const files = fs
+    .readdirSync(IMAGES)
+    .filter((f) => /\.(jpe?g|png|webp|gif)$/i.test(f))
+    .sort()
+    .map((f) => path.join(IMAGES, f))
   await page.setInputFiles('#files', files)
   // wait until every row is done
   await page.waitForFunction(
@@ -95,13 +98,13 @@ async function search(page) {
   await page.goto(BASE + '/')
   await page.waitForSelector('#q')
   await page.waitForTimeout(800)
-  for (const q of ['red car', 'ein Hund am Strand']) {
+  for (const q of ['ein Hund am Strand', 'red sports car', 'Werkzeug']) {
     await page.fill('#q', '')
     await type(page, '#q', q)
     await page.waitForTimeout(300)
     await click(page, page.locator('button:has-text("Suchen")'))
     await page.waitForSelector('.grid li')
-    await page.waitForTimeout(2600)
+    await page.waitForTimeout(2400)
   }
 }
 

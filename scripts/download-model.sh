@@ -2,9 +2,9 @@
 # Downloads a SigLIP 2 ONNX export into ./models (or $MODEL_DIR).
 # If Hugging Face is not reachable, scripts/convert-siglip.py builds a (SigLIP v1) model from Google's checkpoints.
 #
-# NOTE: The repository and file names below follow the usual layout of the onnx-community exports on
-# Hugging Face. They could NOT be verified when this script was written (huggingface.co was not
-# reachable). If a download fails, browse the repository's "Files" tab and adjust REPO/FILES.
+# The repository and file names below were checked against onnx-community/siglip2-base-patch16-224-ONNX
+# (onnx/vision_model.onnx, onnx/text_model.onnx, tokenizer.json, preprocessor_config.json). If a download
+# fails later, browse the repository's "Files" tab and adjust REPO/FILES.
 # Use the FULL-precision files first (not *_quantized / *_fp16) to rule out quantization effects.
 set -euo pipefail
 

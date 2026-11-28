@@ -2,7 +2,10 @@ package qdrant_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
@@ -157,5 +160,33 @@ func TestUpsertBatchIsOneRequest(t *testing.T) {
 	}
 	if err := c.UpsertBatch(ctx, nil); err != nil || len(f.Requests)-before != 1 {
 		t.Fatalf("empty batch must be a no-op: %v", err)
+	}
+}
+
+func TestEnsureCollectionToleratesAReplicaCreatingItFirst(t *testing.T) {
+	t.Parallel()
+	var gets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && gets.Add(1) == 1: // not there yet ...
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"status":{"error":"Not found"}}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/collections/imgs": // ... but another replica wins the race
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"status":{"error":"Wrong input: Collection already exists!"}}`))
+		case r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"result":{"config":{"params":{"vectors":{"size":4,"distance":"Cosine"}}}}}`))
+		default: // payload index
+			_, _ = w.Write([]byte(`{"result":{"status":"completed"},"status":"ok"}`))
+		}
+	}))
+	defer srv.Close()
+
+	if err := qdrant.New(srv.URL, "imgs").EnsureCollection(context.Background(), 4); err != nil {
+		t.Fatalf("losing the creation race must not be an error: %v", err)
+	}
+	if err := qdrant.New(srv.URL, "imgs").EnsureCollection(context.Background(), 8); err == nil {
+		t.Fatal("a collection another replica created with a different size must still be rejected")
 	}
 }

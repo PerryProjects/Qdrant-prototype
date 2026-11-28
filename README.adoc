@@ -64,22 +64,21 @@ imgsearch user create --email … [--role user|admin] [--password-stdin]
 
 == Demo
 
-Real binary, Postgres, RabbitMQ and MinIO. Two things differ from a real deployment, because the SigLIP 2 files
-could not be downloaded where these were recorded: the sidecar runs tiny synthetic test models, and Qdrant is an
-in-memory fake. **The search ranking in the second recording is therefore arbitrary**; with SigLIP 2 it is semantic.
-The UI is in German and the images are generated patterns.
+Recorded with the real binary, SigLIP 2 Base (224 px, CPU), a Qdrant Cloud cluster (Qdrant 1.20.2), Postgres 19,
+RabbitMQ and MinIO. The 19 photos are in `docs/demo-images/` (Wikimedia Commons; authors and licences in
+`docs/demo-images/CREDITS.adoc`). The UI is in German.
 
-.Sign in, upload, watch the status change to "indexiert", browse the library
+.Sign in, upload 19 photos, watch the status change to "indexiert", browse the library
 image::docs/img/ui-upload.gif[Upload and indexing,800]
 
-.Text search (the ranking is arbitrary with the test models)
+.Text search in German and English: "ein Hund am Strand", "red sports car", "Werkzeug"
 image::docs/img/ui-search.gif[Text search,800]
 
 .CLI: create a user, register existing S3 objects and queue them for indexing (typing is simulated, output is real)
 image::docs/img/cli.gif[CLI,800]
 
-The recordings are reproducible with `scripts/demo/` (`make-images.py`, `record.cjs`, `to-gif.sh`, `cli-gif.py`; the
-scripts need Playwright, ffmpeg and Pillow).
+The recordings are reproducible with `scripts/demo/` (`fetch-images.py`, `record.cjs`, `to-gif.sh`, `cli-gif.py`; they
+need Playwright, ffmpeg and Pillow).
 
 == Layout
 
@@ -133,7 +132,9 @@ adapters; every other package declares the interfaces it needs. Components take 
 |===
 
 Integration tests need `TEST_DATABASE_URL` and `TEST_AMQP_URL`. Use a development broker: the queue tests delete the
-`image.index*` queues. Each Postgres test builds its own schema from `db/migrations`.
+`image.index*` queues. Each Postgres test builds its own schema from `db/migrations`. A test against a real Qdrant
+(local container or Qdrant Cloud) runs when `TEST_QDRANT_URL` and `TEST_QDRANT_API_KEY` are set; it creates its own
+collection and deletes it afterwards.
 
 Migrations::
 Edit `db/schema.sql`, then `task db:diff -- add_something`. The app never migrates itself; Atlas runs once per
@@ -313,23 +314,30 @@ Run locally without Docker:
 * Two API replicas and several workers on one machine against the same backends: concurrent bootstrap, token
   rotation across replicas, shared rate limit, graceful shutdown, worker shutdown during an import.
 * End to end with the real binary and Playwright/Chromium: login, upload, search, library, admin, logout.
+* SigLIP 2 Base (`onnx-community/siglip2-base-patch16-224-ONNX`, downloaded with `scripts/download-model.sh`) through
+  the sidecar with a Qdrant Cloud cluster (Qdrant 1.20.2) and Postgres 19: upload, indexing, and the three searches
+  in the recording rank the matching photos first (dogs on the beach, red cars, tools). That is a qualitative check
+  on 19 photos, not a benchmark.
+* The Qdrant client against that real cluster (integration test: create, size check, ranking with the model filter,
+  overwrite, wrong key). This found that two replicas creating the collection at once made one of them fail with
+  `409`; that is fixed and covered by a test.
 * The converted SigLIP v1 model (`scripts/convert-siglip.py`): the tokenizer gives identical ids to SentencePiece plus
   Hugging Face's text canonicalization on 16 test strings; zero-shot matching of 6 sample photos against English and
-  German captions picks the right caption every time; and through the real stack (upload, worker, sidecar, search on
-  Postgres 19) all 7 test queries rank the right image first.
+  German captions picks the right caption every time.
 
-The last two were run before the most recent lint refactoring; afterwards only the test suites and a CLI smoke test
-(`user create`, `import`) were repeated.
+The two-replica and Playwright tests above were run before the most recent lint refactoring; afterwards the test
+suites, a CLI smoke test (`user create`, `import`) and the recordings were repeated.
 
 Not verified:
 
 * Traefik: the Compose file and its Traefik config were only checked with `docker compose config`. No container was
   started, so the routing, the proxy healthcheck and the trusted-proxy setup are untested.
 * Docker builds, `docker compose up`, the `arigaio/atlas` image, Kubernetes.
-* SigLIP 2 itself (only the converted SigLIP v1 was run), numeric parity of the converted graphs with the JAX
-  reference (checked by task results, not by comparing tensors), the effect of the sidecar's bilinear resize versus
-  the bicubic resize SigLIP was trained with, the GPU path, and ranking quality on a larger image set.
-* A real Qdrant: the tests and recordings use an in-memory fake.
+* Numeric parity of the sidecar's embeddings with the Python reference (Hugging Face `transformers`), the effect of
+  the sidecar's own image resize, the GPU path, and ranking quality on a larger image set.
+* The converted SigLIP v1 graphs against the JAX reference (checked by task results, not by comparing tensors).
+* A local Qdrant container (the Compose service); the pinned image `qdrant/qdrant:v1.20.2` has the same version as
+  the cluster that was tested.
 * Postgres 19 in Docker: it was run as the official image's binaries (Alpine and Debian builds) directly, not as a
   container; an existing Postgres 17 volume cannot be reused.
 * HTTPS (secure cookie, HSTS), throughput and load behaviour, Firefox/Safari.

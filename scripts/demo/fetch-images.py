@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Downloads demo photos from the Wikimedia Commons API and writes a CREDITS.adoc next to them.
+
+    python3 scripts/demo/fetch-images.py OUTPUT_DIR
+
+Only files under Public Domain, CC0 or CC BY (any version, no ShareAlike) are used. Every picture is
+downscaled by Wikimedia (960 px wide). Because search order can change, review the result before committing it
+(photos of identifiable people are not wanted) and use SKIP below to replace a picture.
+"""
+import html
+import json
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+API = "https://commons.wikimedia.org/w/api.php"
+UA = "imgsearch-demo-fetch/1.0 (demo image downloader)"
+# (file prefix, search text, how many). Search text is a plain Commons search for JPEG photos.
+TOPICS = [
+    ("dog-retriever", "golden retriever", 2),
+    ("dog-beach", "dog running on the beach", 2),
+    ("dog-shepherd", "german shepherd dog", 1),
+    ("car-red", "red sports car", 2),
+    ("car-vintage", "vintage car", 1),
+    ("car-truck", "pickup truck", 1),
+    ("tool-hammer", "hammer tool", 1),
+    ("tool-screwdriver", "screwdriver", 1),
+    ("tool-wrench", "spanner wrench tools", 1),
+    ("tool-drill", "cordless drill", 1),
+    ("beach", "beach sunset", 1),
+    ("mountain-lake", "mountain lake", 1),
+    ("food-pizza", "pizza", 1),
+    ("bicycle", "bicycle", 1),
+    ("sailboat", "sailboat", 1),
+    ("cat", "cat", 1),
+]
+# file titles (as on Commons) to skip when a pick was reviewed and rejected
+SKIP = {"File:Two women in the back of a pickup truck on a rural road.jpg"}  # shows identifiable people
+ALLOWED = re.compile(r"^(CC0|Public domain|PD[ -]|CC BY(?! ?-?SA)[ -]?\d)", re.I)
+
+
+def get(url):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    for attempt in range(8):
+        try:
+            return urllib.request.urlopen(req, timeout=60).read()
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 503):  # rate limited: back off
+                time.sleep(15 * (attempt + 1))
+                continue
+            raise
+    raise RuntimeError(f"giving up on {url}")
+
+
+def search(text, cache, limit=40):
+    """Commons search results; cached on disk so an interrupted run resumes without new API calls."""
+    key = cache / (re.sub(r"\W+", "_", text) + ".json")
+    if key.exists():
+        data = json.loads(key.read_text())
+    else:
+        data = _search(text, limit)
+        key.write_text(json.dumps(data))
+    pages = sorted(data.get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
+    return [p for p in pages if p.get("imageinfo")]
+
+
+def _search(text, limit):
+    params = {
+        "action": "query", "format": "json", "generator": "search", "gsrnamespace": "6",
+        "gsrsearch": f"{text} filetype:bitmap", "gsrlimit": str(limit),
+        "prop": "imageinfo", "iiprop": "url|mime|size|extmetadata", "iiurlwidth": "800",
+    }
+    return json.loads(get(API + "?" + urllib.parse.urlencode(params)))
+
+
+def plain(s):
+    return html.unescape(re.sub(r"<[^>]+>", "", s or "")).strip()
+
+
+def main(out):
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    cache = out / ".cache"
+    cache.mkdir(exist_ok=True)
+    credits = []
+    used = set()
+    for prefix, text, count in TOPICS:
+        picked = 0
+        for page in search(text, cache):
+            info = page["imageinfo"][0]
+            meta = info.get("extmetadata", {})
+            lic = plain(meta.get("LicenseShortName", {}).get("value"))
+            title = page["title"]
+            if (info.get("mime") != "image/jpeg" or info.get("width", 0) < 1000 or title in SKIP or title in used
+                    or not ALLOWED.match(lic) or "thumburl" not in info):
+                continue
+            picked += 1
+            used.add(title)
+            name = f"{prefix}-{picked}.jpg"
+            if not (out / name).exists():
+                (out / name).write_bytes(get(info["thumburl"]))
+                time.sleep(2)
+            credits.append((name, plain(meta.get("ObjectName", {}).get("value")) or title,
+                            plain(meta.get("Artist", {}).get("value")), lic,
+                            meta.get("LicenseUrl", {}).get("value", ""), info.get("descriptionurl", "")))
+            print(name, "|", lic, "|", title)
+            if picked == count:
+                break
+        if picked < count:
+            print(f"WARNING: only {picked}/{count} usable pictures for {text!r}", file=sys.stderr)
+        time.sleep(2)
+    lines = ["= Image credits", "",
+             "The demo photos come from Wikimedia Commons (downscaled to 960 px width by Wikimedia). Each file is listed with its",
+             "author and licence; follow the links for the original and the licence text.", "",
+             "[cols=\"2,3,3,2\"]", "|===", "| File | Title and source | Author | Licence"]
+    for name, title, artist, lic, lic_url, src in credits:
+        lic_cell = f"{lic_url}[{lic}]" if lic_url else lic
+        lines += ["", f"| `{name}`", f"| {src}[{title.replace(']', ')')}]", f"| {artist.replace('|', '/')}", f"| {lic_cell}"]
+    lines += ["|==="]
+    (out / "CREDITS.adoc").write_text("\n".join(lines) + "\n")
+    print("wrote", out / "CREDITS.adoc", f"({len(credits)} pictures)")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

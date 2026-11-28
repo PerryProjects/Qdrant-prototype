@@ -1,0 +1,104 @@
+= Image credits
+
+The demo photos come from Wikimedia Commons (downscaled to 960 px width by Wikimedia). Each file is listed with its
+author and licence; follow the links for the original and the licence text.
+
+[cols="2,3,3,2"]
+|===
+| File | Title and source | Author | Licence
+
+| `dog-retriever-1.jpg`
+| https://commons.wikimedia.org/wiki/File:A_Golden_Retriever-9_(Barras).JPG[A Golden Retriever-9 (Barras)]
+| Barras
+| https://creativecommons.org/licenses/by/3.0[CC BY 3.0]
+
+| `dog-retriever-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Callie_the_golden_retriever_puppy.jpg[Callie the golden retriever puppy]
+| MichaelMcPhee
+| https://creativecommons.org/licenses/by/3.0[CC BY 3.0]
+
+| `dog-beach-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Running_Dachshund_at_the_beach.jpg[Running Dachshund at the beach]
+| Dan Bennett
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `dog-beach-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Running_(173983295).jpeg[Running]
+| San Dta
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `dog-shepherd-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Black-german-shepherd-29944091920.jpg[Black-german-shepherd-29944091920]
+| Yama Zsuzsanna Márkus
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `car-red-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Red_sports_car_at_Tokyo_University_(4480644169).jpg[Red sports car at Tokyo University (4480644169)]
+| David Hall from Stockholm, Sweden
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `car-red-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Ferrari_Racing_Car_Classic_%26_Sports_Car_Show_2016.jpg[Ferrari Racing Car Classic & Sports Car Show 2016]
+| 35mmMan
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `car-vintage-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Vintage_car_in_Birkirkara_02.jpg[Vintage car in Birkirkara 02]
+| Continentaleurope
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `car-truck-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Toronto_Police_Mounted_Unit_pickup_truck_with_horse_trailer,_2017_livery.jpg[Toronto Police Mounted Unit pickup truck with horse trailer, 2017 livery]
+| Gregory Karastergios
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `tool-hammer-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Repair_tool_kit.jpg[Repair tool kit]
+| Wilfredor
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `tool-screwdriver-1.jpg`
+| https://commons.wikimedia.org/wiki/File:2013-365-167_Dad_Held_This_Screwdriver_(9064786538).jpg[2013-365-167 Dad Held This Screwdriver (9064786538)]
+| cogdogblog
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `tool-wrench-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Monkey_wrench_Mexico_1900.jpg[Monkey wrench Mexico 1900]
+| Carlos Valenzuela Montuy
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `tool-drill-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Cordless_electric_(screw)_drill.jpg[Cordless electric (screw) drill]
+| Fructibus
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `beach-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Sunset_at_Coal_Oil_Point.jpg[Sunset at Coal Oil Point]
+| Glenn Beltz
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `mountain-lake-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Mountains_in_snow,_Mountain_lake,_Chola_Valley,_Nepal,_Himalayas.jpg[Mountains in snow, Mountain lake, Chola Valley, Nepal, Himalayas]
+| Vyacheslav Argenberg
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `food-pizza-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Tomato_onion_pizza.jpg[Tomato onion pizza]
+| Swathi sri srinivasa raghavan
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `bicycle-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Bike_on_a_snowy_street_in_Quebec_City_at_night.jpg[Bike on a snowy street in Quebec City at night]
+| Wilfredor
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `sailboat-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Vents_du_Sud_-_Le_Grau-du-Roi_03.jpg[Vents du Sud - Le Grau-du-Roi 03]
+| Christian Ferrer
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `cat-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Sleeping_cat_on_her_back.jpg[Sleeping cat on her back]
+| Umberto Salvagnin
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+|===

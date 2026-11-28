@@ -120,7 +120,13 @@ func (c *Client) path(suffix string) string {
 
 // EnsureCollection creates the collection (cosine distance, given vector size) if missing, and
 // verifies size/distance if it exists. It also creates a keyword index on the `model` payload field.
+// Several replicas may start at once: a "already exists" answer to the create request is not an error,
+// the collection is then verified like any existing one.
 func (c *Client) EnsureCollection(ctx context.Context, dim int) error {
+	return c.ensureCollection(ctx, dim, false)
+}
+
+func (c *Client) ensureCollection(ctx context.Context, dim int, lostRace bool) error {
 	var info struct {
 		Result struct {
 			Config struct {
@@ -156,7 +162,11 @@ func (c *Client) EnsureCollection(ctx context.Context, dim int) error {
 		}
 	case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
 		req := map[string]any{"vectors": map[string]any{"size": dim, "distance": "Cosine"}}
-		if err = c.do(ctx, http.MethodPut, c.path(""), req, nil); err != nil {
+		err = c.do(ctx, http.MethodPut, c.path(""), req, nil)
+		if errors.As(err, &ae) && ae.Status == http.StatusConflict && !lostRace {
+			return c.ensureCollection(ctx, dim, true) // another replica created it first
+		}
+		if err != nil {
 			return fmt.Errorf("creating collection: %w", err)
 		}
 	default:
