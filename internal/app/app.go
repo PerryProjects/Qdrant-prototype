@@ -20,6 +20,7 @@ import (
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/rabbitmq"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/s3"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/translate"
 	"github.com/perryprojects/qdrant-prototype/internal/service"
 	"github.com/perryprojects/qdrant-prototype/internal/transport/rest"
 	"github.com/perryprojects/qdrant-prototype/internal/worker"
@@ -37,11 +38,13 @@ type Container struct {
 	Config *config.Config
 	Log    *zap.SugaredLogger
 
-	Store     *postgres.Store
-	Blobs     *s3.Store
-	Embedder  *embedding.Client
-	Vectors   *qdrant.Client
-	Publisher *rabbitmq.Publisher
+	Store    *postgres.Store
+	Blobs    *s3.Store
+	Embedder *embedding.Client
+	// Translator translates search queries to English; nil unless translate.url is set (only with WithEmbedder).
+	Translator service.QueryTranslator
+	Vectors    *qdrant.Client
+	Publisher  *rabbitmq.Publisher
 
 	// Model and Dim are what the embedding sidecar reported at startup (only with WithEmbedder).
 	Model string
@@ -139,6 +142,7 @@ func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts .
 		if err != nil {
 			return fail(err)
 		}
+		c.Translator = newTranslator(cfg.Translate, log)
 		c.Vectors = qdrant.New(cfg.Qdrant.URL, cfg.Qdrant.Collection, qdrant.WithAPIKey(cfg.Qdrant.APIKey))
 		if err = retry(
 			ctx,
@@ -224,6 +228,15 @@ func (c *Container) Auth() (*auth.Service, error) {
 	}, auth.WithRefreshTTL(c.Config.Auth.RefreshTTL))
 }
 
+// newTranslator creates the query translator, or returns nil (no translation) when translate.url is empty.
+func newTranslator(cfg config.Translate, log *zap.SugaredLogger) service.QueryTranslator {
+	if cfg.URL == "" {
+		return nil
+	}
+	log.Infow("query translation on", "url", cfg.URL)
+	return translate.New(cfg.URL, cfg.Timeout)
+}
+
 // Images builds the image use cases (needs WithPostgres, WithBlobStore, WithPublisher).
 func (c *Container) Images() *service.Images {
 	return service.NewImages(service.ImageDeps{Repo: c.Store.Images(), Blobs: c.Blobs, Queue: c.Publisher, Log: c.Log},
@@ -234,6 +247,7 @@ func (c *Container) Images() *service.Images {
 func (c *Container) Search() *service.Search {
 	return service.NewSearch(service.SearchDeps{
 		Embedder: c.Embedder, Vectors: c.Vectors, Images: c.Store.Images(), Blobs: c.Blobs, Log: c.Log, Model: c.Model,
+		Translator: c.Translator,
 	},
 		service.WithSearchPresignTTL(c.Config.S3.PresignTTL),
 		service.WithMinScore(float32(c.Config.Search.MinScore)),

@@ -410,6 +410,73 @@
                 }
             }
         },
+        "/images/{id}/similar": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "search"
+                ],
+                "summary": "Find the images that look most like one image",
+                "operationId": "similarImages",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Image ID (UUID)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "maximum": 50,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 24,
+                        "description": "Maximum number of results",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/rest.SearchResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/rest.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/rest.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/rest.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/rest.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/openapi.json": {
             "get": {
                 "produces": [
@@ -444,7 +511,7 @@
                 "tags": [
                     "search"
                 ],
-                "summary": "Find images that match a text (German or English)",
+                "summary": "Find images that match a text (German or English), optionally refined by feedback",
                 "operationId": "search",
                 "parameters": [
                     {
@@ -462,6 +529,18 @@
                         "default": 24,
                         "description": "Maximum number of results",
                         "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Comma-separated IDs of images that are more like this (at most 5)",
+                        "name": "like",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Comma-separated IDs of images that are less like this (at most 5)",
+                        "name": "unlike",
                         "in": "query"
                     }
                 ],
@@ -625,7 +704,6 @@
             "type": "object",
             "properties": {
                 "model": {
-                    "description": "Embedding model that produced the indexed vectors.",
                     "type": "string"
                 },
                 "query": {
@@ -636,6 +714,11 @@
                     "items": {
                         "$ref": "#/definitions/rest.SearchHit"
                     }
+                },
+                "translated_query": {
+                    "description": "Embedding model that produced the indexed vectors.\nTranslatedQuery is the English text that was searched when the query was translated; absent otherwise.",
+                    "type": "string",
+                    "example": "dog on the beach"
                 }
             }
         },

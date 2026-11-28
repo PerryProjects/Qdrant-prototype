@@ -109,9 +109,12 @@ func defaults() map[string]any {
 
 		"embedder.addr": "localhost:8082",
 
-		"search.min_score":      0.07, // cosine; tuned for SigLIP 2 Base
-		"search.relative_score": 0.6,
+		"search.min_score":      0.07, // cosine; SigLIP 2 Base. Model dependent, see the README ("Search quality")
+		"search.relative_score": 0.7,  // a fraction of the best hit; 0.6 let too much through on a library of 1,000 photos
 		"search.cache_size":     1000,
+
+		"translate.url":     "", // empty = queries are embedded as typed
+		"translate.timeout": 3 * time.Second,
 
 		"rabbitmq.url": "",
 

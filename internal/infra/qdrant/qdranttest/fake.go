@@ -18,6 +18,7 @@ const (
 	keyPoints  = "points"
 	keyModel   = "model"
 	keyVectors = "vectors"
+	keyVector  = "vector"
 	keyOpID    = "operation_id"
 	opUpsert   = 2 // operation id reported for point upserts
 	keyPayload = "payload"
@@ -98,6 +99,8 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		createIndex(w, col, body)
 	case rest == keyPoints && r.Method == http.MethodPut:
 		upsertPoints(w, col, body)
+	case rest == keyPoints && r.Method == http.MethodPost:
+		retrievePoints(w, col, body)
 	case rest == keyPoints+"/query" && r.Method == http.MethodPost:
 		queryPoints(w, col, body)
 	default:
@@ -163,17 +166,77 @@ func queryPoints(w http.ResponseWriter, col *collection, body map[string]any) {
 		return
 	}
 	q, ok := toVector(body["query"])
+	if !ok {
+		q, ok = recommendVector(col, body["query"]) // {"recommend": {"positive": [ids]}}
+	}
 	if !ok || len(q) != col.size {
-		reply(w, http.StatusBadRequest, "query must be a vector of the collection's size")
+		reply(w, http.StatusBadRequest, "query must be a vector of the collection's size or a recommend query")
 		return
 	}
 	limit, _ := body["limit"].(float64)
-	hits := search(col, q, modelFilter(body), int(limit))
+	hits := search(col, q, modelFilter(body), excludedIDs(body), int(limit))
 	out := make([]map[string]any, 0, len(hits))
 	for _, h := range hits {
 		out = append(out, map[string]any{"id": h.id, "version": 1, "score": h.score, keyPayload: h.p.payload})
 	}
 	reply(w, http.StatusOK, map[string]any{keyPoints: out})
+}
+
+// recommendVector averages the stored vectors of the positive examples (strategy average_vector).
+func recommendVector(col *collection, query any) ([]float32, bool) {
+	rec, _ := query.(map[string]any)["recommend"].(map[string]any)
+	pos, _ := rec["positive"].([]any)
+	var sum []float32
+	n := 0
+	for _, p := range pos {
+		id, _ := p.(string)
+		pt, found := col.points[id]
+		if !found {
+			continue
+		}
+		if sum == nil {
+			sum = make([]float32, len(pt.vector))
+		}
+		for i, x := range pt.vector {
+			sum[i] += x
+		}
+		n++
+	}
+	return sum, n > 0
+}
+
+// retrievePoints answers POST /points: the stored vectors of the given IDs (unknown IDs are skipped).
+func retrievePoints(w http.ResponseWriter, col *collection, body map[string]any) {
+	if col == nil {
+		reply(w, http.StatusNotFound, "collection missing")
+		return
+	}
+	ids, _ := body["ids"].([]any)
+	out := make([]map[string]any, 0, len(ids))
+	for _, raw := range ids {
+		id, _ := raw.(string)
+		if p, found := col.points[id]; found {
+			out = append(out, map[string]any{"id": id, keyVector: p.vector})
+		}
+	}
+	reply(w, http.StatusOK, out)
+}
+
+// excludedIDs extracts the IDs of a `must_not: [{has_id: [...]}]` condition.
+func excludedIDs(body map[string]any) map[string]bool {
+	fl, _ := body["filter"].(map[string]any)
+	mustNot, _ := fl["must_not"].([]any)
+	out := map[string]bool{}
+	for _, c := range mustNot {
+		cm, _ := c.(map[string]any)
+		ids, _ := cm["has_id"].([]any)
+		for _, id := range ids {
+			if s, isStr := id.(string); isStr {
+				out[s] = true
+			}
+		}
+	}
+	return out
 }
 
 // modelFilter extracts the value of the `model` match condition ("" = no filter).
@@ -199,10 +262,10 @@ type scored struct {
 	p     point
 }
 
-func search(col *collection, q []float32, wantModel string, limit int) []scored {
+func search(col *collection, q []float32, wantModel string, exclude map[string]bool, limit int) []scored {
 	var all []scored
 	for id, p := range col.points {
-		if wantModel != "" && p.payload[keyModel] != wantModel {
+		if exclude[id] || (wantModel != "" && p.payload[keyModel] != wantModel) {
 			continue
 		}
 		all = append(all, scored{id, cosine(q, p.vector), p})

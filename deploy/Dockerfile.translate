@@ -1,0 +1,20 @@
+# Query translation service (German to English): Marian opus-mt-de-en run by CTranslate2 on the CPU, behind a tiny HTTP
+# server with a language detector (translator/server.py). The model is converted to int8 while the image is built
+# (it needs PyTorch for that, which stays in the first stage); the image itself is small.
+FROM python:3.13-slim-bookworm AS convert
+RUN pip install --no-cache-dir torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu \
+ && pip install --no-cache-dir transformers==5.24.1 sentencepiece==0.2.3 ctranslate2==4.9.1
+RUN ct2-transformers-converter --model Helsinki-NLP/opus-mt-de-en --output_dir /model \
+    --copy_files source.spm target.spm --quantization int8
+
+FROM python:3.13-slim-bookworm
+RUN pip install --no-cache-dir ctranslate2==4.9.1 sentencepiece==0.2.3 lingua-language-detector==2.1.1 \
+ && apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 app
+COPY --from=convert /model /model
+COPY translator/server.py /app/server.py
+RUN python /app/server.py --selftest
+USER app
+EXPOSE 8000
+HEALTHCHECK --interval=10s --timeout=3s --retries=6 CMD curl -fsS http://127.0.0.1:8000/health || exit 1
+CMD ["python", "/app/server.py"]

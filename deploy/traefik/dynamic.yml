@@ -1,14 +1,39 @@
 # Traefik dynamic configuration (file provider, reloaded on change). The file provider is used on purpose:
 # the Docker provider would need the Docker socket inside the proxy container, which is root on the host.
+#
+# Routing is by host name, whatever the domain is (a wildcard DNS record such as *.example.lan works):
+#   s3.*      MinIO. The browser loads the images from presigned URLs, so S3_PUBLIC_ENDPOINT must be this name
+#             (plus the port if HTTP_PORT is not 80), e.g. S3_PUBLIC_ENDPOINT=s3.example.lan
+#   qdrant.*  Qdrant REST API and dashboard (/dashboard); send the key from QDRANT_API_KEY
+#   anything else (the machine's IP, localhost, imgsearch.*) the app
 http:
   routers:
+    s3:
+      rule: HostRegexp(`^s3\..+$`)
+      entryPoints: [web]
+      service: s3
+      priority: 100
+    qdrant:
+      rule: HostRegexp(`^qdrant\..+$`)
+      entryPoints: [web]
+      service: qdrant
+      priority: 100
     app:
       rule: PathPrefix(`/`)
       entryPoints: [web]
       service: app
+      priority: 1
 
   services:
     app:
       loadBalancer:
         servers:
           - url: http://api:8080
+    s3:
+      loadBalancer:
+        servers:
+          - url: http://minio:9000
+    qdrant:
+      loadBalancer:
+        servers:
+          - url: http://qdrant:6333

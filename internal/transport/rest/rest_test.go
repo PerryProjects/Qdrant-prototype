@@ -109,9 +109,14 @@ func (f *fakeImages) List(_ context.Context, _ int, after string) ([]service.Ima
 	return nil, "", nil
 }
 
-type fakeSearch struct{ hits []service.Hit }
+type fakeSearch struct {
+	hits       []service.Hit
+	translated string
+	ref        service.Refinement // the feedback of the last search
+	similar    uuid.UUID          // the image of the last similar request
+}
 
-func (f *fakeSearch) Search(_ context.Context, q string, _ int) (service.SearchResult, error) {
+func (f *fakeSearch) Refine(_ context.Context, q string, _ int, ref service.Refinement) (service.SearchResult, error) {
 	if strings.TrimSpace(q) == "" {
 		return service.SearchResult{}, domain.NewError(
 			domain.KindInvalid,
@@ -119,7 +124,16 @@ func (f *fakeSearch) Search(_ context.Context, q string, _ int) (service.SearchR
 			"the query must not be empty",
 		)
 	}
-	return service.SearchResult{Query: q, Model: "m1", Hits: f.hits}, nil
+	f.ref = ref
+	return service.SearchResult{Query: q, Translated: f.translated, Model: "m1", Hits: f.hits}, nil
+}
+
+func (f *fakeSearch) Similar(_ context.Context, id uuid.UUID, _ int) (service.SearchResult, error) {
+	if id.String() != imgID {
+		return service.SearchResult{}, domain.NewError(domain.KindNotFound, "not_found", "image not found")
+	}
+	f.similar = id
+	return service.SearchResult{Query: id.String(), Model: "m1", Hits: f.hits}, nil
 }
 
 type fakeAdmin struct{ scope service.ReindexScope }
@@ -157,7 +171,13 @@ func (f *fakeLimiter) Hit(_ context.Context, key string) (int, error) {
 
 type panicSearch struct{}
 
-func (panicSearch) Search(context.Context, string, int) (service.SearchResult, error) { panic("boom") }
+func (panicSearch) Refine(context.Context, string, int, service.Refinement) (service.SearchResult, error) {
+	panic("boom")
+}
+
+func (panicSearch) Similar(context.Context, uuid.UUID, int) (service.SearchResult, error) {
+	panic("boom")
+}
 
 // harness ----------------------------------------------------------------------------------
 
@@ -271,7 +291,7 @@ func TestProtectedRoutesNeedAValidToken(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	for _, route := range [][2]string{{"GET", "/api/v1/images"}, {"GET", "/api/v1/images/" + imgID},
-		{"GET", "/api/v1/search?q=x"}, {"POST", "/api/v1/images"}, {"GET", "/api/v1/auth/me"},
+		{"GET", "/api/v1/search?q=x"}, {"GET", "/api/v1/images/" + imgID + "/similar"}, {"POST", "/api/v1/images"}, {"GET", "/api/v1/auth/me"},
 		{"GET", "/api/v1/admin/stats"}, {"POST", "/api/v1/admin/reindex"}} {
 		rec := h.do(route[0], route[1], nil, nil)
 		wantError(t, rec, 401, "unauthorized")
@@ -659,6 +679,68 @@ func TestSearch(t *testing.T) {
 	}
 	wantError(t, h.do("GET", "/api/v1/search", nil, tok), 400, "invalid_input")
 	wantError(t, h.do("GET", "/api/v1/search?q=x&limit=51", nil, tok), 400, "invalid_input")
+}
+
+func TestSearchPassesFeedbackToTheService(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	tok := bearer(h.token(domain.RoleUser))
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+
+	rec := h.do("GET", "/api/v1/search?q=hund&like="+a.String()+","+b.String()+"&unlike="+c.String(), nil, tok)
+	if rec.Code != 200 || len(h.search.ref.Like) != 2 || h.search.ref.Like[1] != b || h.search.ref.Unlike[0] != c {
+		t.Fatalf("%d %s, feedback %+v", rec.Code, rec.Body, h.search.ref)
+	}
+	if h.do("GET", "/api/v1/search?q=hund", nil, tok); len(h.search.ref.Like) != 0 || len(h.search.ref.Unlike) != 0 {
+		t.Fatalf("no feedback expected, got %+v", h.search.ref)
+	}
+	wantError(t, h.do("GET", "/api/v1/search?q=x&like=not-a-uuid", nil, tok), 400, "invalid_input")
+	wantError(t, h.do("GET", "/api/v1/search?q=x&unlike="+a.String()+",nope", nil, tok), 400, "invalid_input")
+}
+
+func TestSearchReportsTheTranslatedQuery(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	tok := bearer(h.token(domain.RoleUser))
+	h.search.translated = "dog on the beach"
+	if got := h.do(
+		"GET",
+		"/api/v1/search?q=hund",
+		nil,
+		tok,
+	); !strings.Contains(
+		got.Body.String(),
+		`"translated_query":"dog on the beach"`,
+	) {
+		t.Fatalf("%s", got.Body)
+	}
+	h.search.translated = ""
+	if got := h.do("GET", "/api/v1/search?q=hund", nil, tok); strings.Contains(got.Body.String(), "translated_query") {
+		t.Fatalf("the field must be absent without a translation: %s", got.Body)
+	}
+}
+
+func TestSimilar(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	tok := bearer(h.token(domain.RoleUser))
+	other := uuid.New()
+	h.search.hits = []service.Hit{
+		{ID: other, Filename: "b.png", ContentType: "image/png", URL: "https://s3/b", Score: 0.8},
+	}
+
+	rec := h.do("GET", "/api/v1/images/"+imgID+"/similar?limit=5", nil, tok)
+	got := decode[struct {
+		Query   string
+		Results []struct{ ID string }
+	}](t, rec)
+	if rec.Code != 200 || got.Query != imgID || len(got.Results) != 1 || got.Results[0].ID != other.String() ||
+		h.search.similar.String() != imgID {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	wantError(t, h.do("GET", "/api/v1/images/not-a-uuid/similar", nil, tok), 400, "invalid_input")
+	wantError(t, h.do("GET", "/api/v1/images/"+imgID+"/similar?limit=0", nil, tok), 400, "invalid_input")
+	wantError(t, h.do("GET", "/api/v1/images/"+other.String()+"/similar", nil, tok), 404, "not_found")
 }
 
 func TestErrorShapesForUnknownRoutesAndInternalErrors(t *testing.T) {

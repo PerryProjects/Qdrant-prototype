@@ -15,7 +15,7 @@ func clearEnv(t *testing.T) {
 	t.Helper()
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		for _, p := range []string{"LOG_", "HTTP_", "AUTH_", "POSTGRES_", "S3_", "QDRANT_", "EMBEDDER_", "RABBITMQ_", "WORKER_"} {
+		for _, p := range []string{"LOG_", "HTTP_", "AUTH_", "POSTGRES_", "S3_", "QDRANT_", "EMBEDDER_", "RABBITMQ_", "WORKER_", "SEARCH_", "TRANSLATE_"} {
 			if strings.HasPrefix(k, p) {
 				t.Setenv(k, "")
 			}
@@ -33,7 +33,7 @@ func TestDefaults(t *testing.T) {
 	if c.HTTP.Addr != "127.0.0.1:8080" || c.Auth.AccessTTL != 15*time.Minute || c.Worker.BatchSize != 8 ||
 		c.Embedder.Addr != "localhost:8082" || c.Qdrant.Collection != "images" || !c.Auth.CookieSecure ||
 		c.HTTP.MaxUploadBytes != 25<<20 || c.HTTP.ShutdownDelay != 0 ||
-		c.Search.MinScore != 0.07 || c.Search.RelativeScore != 0.6 || c.Search.CacheSize != 1000 {
+		c.Search.MinScore != 0.07 || c.Search.RelativeScore != 0.7 || c.Search.CacheSize != 1000 {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
 }
@@ -158,5 +158,44 @@ func TestPublicS3EndpointFallback(t *testing.T) {
 	c, _ = config.Load()
 	if ep, ssl := c.PublicS3Endpoint(); ep != "files.example.com" || !ssl {
 		t.Fatalf("explicit = %s %v", ep, ssl)
+	}
+}
+
+// Compose passes SEARCH_MIN_SCORE and SEARCH_RELATIVE_SCORE even when they are unset in deploy/.env, as empty
+// strings; those must keep the defaults instead of turning the cut-offs off.
+func TestEmptySearchVariablesKeepTheDefaults(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SEARCH_MIN_SCORE", "")
+	t.Setenv("SEARCH_RELATIVE_SCORE", "")
+	c, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Search.MinScore != 0.07 || c.Search.RelativeScore != 0.7 {
+		t.Fatalf("min=%v relative=%v", c.Search.MinScore, c.Search.RelativeScore)
+	}
+	t.Setenv("SEARCH_MIN_SCORE", "0.08")
+	t.Setenv("SEARCH_RELATIVE_SCORE", "0.5")
+	if c, err = config.Load(); err != nil || c.Search.MinScore != 0.08 || c.Search.RelativeScore != 0.5 {
+		t.Fatalf("set values must apply: %+v %v", c.Search, err)
+	}
+}
+
+func TestTranslateIsOffByDefaultAndValidatedWhenOn(t *testing.T) {
+	clearEnv(t)
+	c, err := config.Load()
+	if err != nil || c.Translate.URL != "" || c.Translate.Timeout != 3*time.Second {
+		t.Fatalf("defaults: %+v %v", c.Translate, err)
+	}
+	t.Setenv("TRANSLATE_URL", "http://translate:8000")
+	t.Setenv("TRANSLATE_TIMEOUT", "0s")
+	c, _ = config.Load()
+	if err = c.Validate(config.NeedEmbedder); err == nil || !strings.Contains(err.Error(), "translate.timeout") {
+		t.Fatalf("a zero timeout must be rejected: %v", err)
+	}
+	t.Setenv("TRANSLATE_TIMEOUT", "2s")
+	c, _ = config.Load()
+	if err = c.Validate(config.NeedEmbedder); err != nil && strings.Contains(err.Error(), "translate") {
+		t.Fatalf("valid translate settings: %v", err)
 	}
 }

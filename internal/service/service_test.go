@@ -34,12 +34,20 @@ type mem struct {
 	enqueueErr error
 	jobs       []job
 
-	hits       []qdrant.Hit
-	lastLimit  int
-	lastModel  string
-	embedCalls atomic.Int32
-	embedErr   error
-	embedModel string
+	hits        []qdrant.Hit
+	lastLimit   int
+	lastModel   string
+	lastQuery   []float32
+	recommended []string
+	stored      map[string][]float32
+	embedCalls  atomic.Int32
+	embedErr    error
+	embedModel  string
+	embedded    []string // the texts the sidecar was asked to embed
+
+	translations   map[string]string
+	translateErr   error
+	translateCalls atomic.Int32
 }
 
 type job struct {
@@ -125,8 +133,21 @@ func (m *mem) EnqueueImage(_ context.Context, id uuid.UUID, force bool) error {
 	m.jobs = append(m.jobs, job{id, force})
 	return nil
 }
-func (m *mem) EmbedText(context.Context, string) (embedding.Result, error) {
+func (m *mem) Translate(_ context.Context, text string) (string, error) {
+	m.translateCalls.Add(1)
+	if m.translateErr != nil {
+		return "", m.translateErr
+	}
+	if en, ok := m.translations[text]; ok {
+		return en, nil
+	}
+	return text, nil
+}
+func (m *mem) EmbedText(_ context.Context, text string) (embedding.Result, error) {
 	m.embedCalls.Add(1)
+	m.mu.Lock()
+	m.embedded = append(m.embedded, text)
+	m.mu.Unlock()
 	if m.embedErr != nil {
 		return embedding.Result{}, m.embedErr
 	}
@@ -136,9 +157,22 @@ func (m *mem) EmbedText(context.Context, string) (embedding.Result, error) {
 	}
 	return embedding.Result{Model: model, Dim: 2, Embedding: []float32{1, 0}}, nil
 }
-func (m *mem) Search(_ context.Context, _ []float32, limit int, model string) ([]qdrant.Hit, error) {
-	m.lastLimit, m.lastModel = limit, model
+func (m *mem) Search(_ context.Context, vector []float32, limit int, model string) ([]qdrant.Hit, error) {
+	m.lastLimit, m.lastModel, m.lastQuery = limit, model, vector
 	return m.hits, nil
+}
+func (m *mem) Recommend(_ context.Context, positive []string, limit int, model string) ([]qdrant.Hit, error) {
+	m.lastLimit, m.lastModel, m.recommended = limit, model, positive
+	return m.hits, nil
+}
+func (m *mem) Vectors(_ context.Context, ids []string) (map[string][]float32, error) {
+	out := map[string][]float32{}
+	for _, id := range ids {
+		if v, ok := m.stored[id]; ok {
+			out[id] = v
+		}
+	}
+	return out, nil
 }
 
 func pngBytes() []byte {

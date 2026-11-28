@@ -10,6 +10,10 @@ export class ApiError extends Error {
   }
 }
 
+// Per-file upload limit of the backend (http.max_upload_bytes, default 25 MiB). The server enforces it;
+// the client only checks early to give a faster, clearer message.
+export const MAX_UPLOAD_MIB = 25
+
 // The API returns stable machine-readable codes; the UI language is German, so known codes are
 // translated here. Unknown codes fall back to the server's (English) message.
 const MESSAGES_DE: Record<string, string> = {
@@ -21,7 +25,7 @@ const MESSAGES_DE: Record<string, string> = {
   rate_limited: 'Zu viele Versuche. Bitte warte eine Minute und versuche es erneut.',
   invalid_input: 'Die Eingabe ist ungültig.',
   empty_file: 'Die Datei ist leer.',
-  too_large: 'Die Datei ist zu groß (maximal 25 MiB).',
+  too_large: `Die Datei ist zu groß (höchstens ${MAX_UPLOAD_MIB} MiB pro Bild).`,
   unsupported_media_type: 'Nur JPEG-, PNG-, WebP- und GIF-Bilder werden unterstützt.',
   not_found: 'Nicht gefunden.',
   invalid_cursor: 'Die Seitennavigation ist ungültig. Bitte lade die Liste neu.',
@@ -37,29 +41,36 @@ const MESSAGES_DE: Record<string, string> = {
 
 const NETWORK_MESSAGE = 'Der Server ist nicht erreichbar. Bitte prüfe deine Internetverbindung und versuche es erneut.'
 
+export function isAbort(e: unknown): boolean {
+  return e instanceof DOMException && e.name === 'AbortError'
+}
+
+// Turns a non-2xx response (status + parsed JSON body or null) into an ApiError with a German message.
+export function toApiError(status: number, body: any): ApiError {
+  const code: string = body?.error?.code ?? (status === 413 ? 'too_large' : status === 415 ? 'unsupported_media_type' : 'http_error')
+  return new ApiError(status, code, MESSAGES_DE[code] ?? body?.error?.message ?? `Unerwarteter Fehler (HTTP ${status}).`)
+}
+
+export const networkError = () => new ApiError(0, 'network', NETWORK_MESSAGE)
+
 export async function send<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response
   try {
     res = await fetch(`/api/v1${path}`, { credentials: 'same-origin', ...init })
-  } catch {
-    throw new ApiError(0, 'network', NETWORK_MESSAGE)
+  } catch (e) {
+    if (isAbort(e)) throw e
+    throw networkError()
   }
   if (res.status === 204) return undefined as T
 
   let body: any = null
   try {
     body = await res.json()
-  } catch {
+  } catch (e) {
+    if (isAbort(e)) throw e
     // Non-JSON body (e.g. proxy error page); handled below.
   }
-  if (!res.ok) {
-    const code: string = body?.error?.code ?? 'http_error'
-    throw new ApiError(
-      res.status,
-      code,
-      MESSAGES_DE[code] ?? body?.error?.message ?? `Unerwarteter Fehler (HTTP ${res.status}).`,
-    )
-  }
+  if (!res.ok) throw toApiError(res.status, body)
   return body as T
 }
 

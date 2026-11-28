@@ -1,19 +1,26 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { session } from './session'
-import LoginView from './views/LoginView.vue'
-import SearchView from './views/SearchView.vue'
-import UploadView from './views/UploadView.vue'
-import LibraryView from './views/LibraryView.vue'
-import AdminView from './views/AdminView.vue'
+
+declare module 'vue-router' {
+  interface RouteMeta {
+    title?: string
+    admin?: boolean
+  }
+}
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/login', name: 'login', component: LoginView },
-    { path: '/', name: 'search', component: SearchView },
-    { path: '/upload', name: 'upload', component: UploadView },
-    { path: '/library', name: 'library', component: LibraryView },
-    { path: '/admin', name: 'admin', component: AdminView, meta: { admin: true } },
+    { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { title: 'Anmelden' } },
+    { path: '/', name: 'search', component: () => import('./views/SearchView.vue'), meta: { title: 'Suche' } },
+    { path: '/upload', name: 'upload', component: () => import('./views/UploadView.vue'), meta: { title: 'Hochladen' } },
+    { path: '/library', name: 'library', component: () => import('./views/LibraryView.vue'), meta: { title: 'Bibliothek' } },
+    {
+      path: '/admin',
+      name: 'admin',
+      component: () => import('./views/AdminView.vue'),
+      meta: { title: 'Administration', admin: true },
+    },
     { path: '/:rest(.*)*', redirect: '/' },
   ],
 })
@@ -25,4 +32,9 @@ router.beforeEach((to) => {
   }
   if (to.meta.admin && session.user.role !== 'admin') return '/'
   return true
+})
+
+router.afterEach((to) => {
+  const q = typeof to.query.q === 'string' && to.query.q ? `„${to.query.q}“` : to.meta.title
+  document.title = q ? `${q} · Bildsuche` : 'Bildsuche'
 })

@@ -3,12 +3,10 @@ package service
 import (
 	"container/list"
 	"sync"
-
-	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
 )
 
-// queryCache is a small LRU of query embeddings. Embedding a text costs tens of milliseconds of CPU in the
-// sidecar, while the same queries come back all the time (retries, paging, popular searches). A nil cache
+// queryCache is a small LRU of prepared queries (the embedding and the translation it came from). Embedding a text
+// costs tens of milliseconds of CPU in the sidecar, translating one about 150 ms on the GPU, while the same queries come back all the time (retries, paging, popular searches). A nil cache
 // never hits. An entry is a few KiB (one vector), so a thousand entries are a few MiB.
 type queryCache struct {
 	mu    sync.Mutex
@@ -19,7 +17,7 @@ type queryCache struct {
 
 type cacheEntry struct {
 	query string
-	value embedding.Result
+	value preparedQuery
 }
 
 func newQueryCache(limit int) *queryCache {
@@ -29,22 +27,22 @@ func newQueryCache(limit int) *queryCache {
 	return &queryCache{limit: limit, order: list.New(), items: make(map[string]*list.Element, limit)}
 }
 
-func (c *queryCache) get(query string) (embedding.Result, bool) {
+func (c *queryCache) get(query string) (preparedQuery, bool) {
 	if c == nil {
-		return embedding.Result{}, false
+		return preparedQuery{}, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	el, ok := c.items[query]
 	if !ok {
-		return embedding.Result{}, false
+		return preparedQuery{}, false
 	}
 	c.order.MoveToFront(el)
 	entry, _ := el.Value.(cacheEntry)
 	return entry.value, true
 }
 
-func (c *queryCache) put(query string, value embedding.Result) {
+func (c *queryCache) put(query string, value preparedQuery) {
 	if c == nil {
 		return
 	}

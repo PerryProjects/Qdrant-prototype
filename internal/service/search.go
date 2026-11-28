@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,6 +15,7 @@ import (
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/translate"
 )
 
 type (
@@ -24,10 +26,18 @@ type (
 	// VectorSearcher finds the nearest image vectors.
 	VectorSearcher interface {
 		Search(ctx context.Context, vector []float32, limit int, model string) ([]qdrant.Hit, error)
+		// Recommend finds the vectors nearest to the stored vectors of the given images (without them).
+		Recommend(ctx context.Context, positive []string, limit int, model string) ([]qdrant.Hit, error)
+		// Vectors returns stored vectors; unknown IDs are missing from the result.
+		Vectors(ctx context.Context, ids []string) (map[string][]float32, error)
 	}
 	// ImageLookup loads image metadata for search hits.
 	ImageLookup interface {
 		GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]domain.Image, error)
+	}
+	// QueryTranslator turns a query into English, the language the embedding model ranks best. Optional.
+	QueryTranslator interface {
+		Translate(ctx context.Context, text string) (string, error)
 	}
 	// Presigner creates time-limited download URLs.
 	Presigner interface {
@@ -42,6 +52,9 @@ type SearchDeps struct {
 	Images   ImageLookup
 	Blobs    Presigner
 	Log      *zap.SugaredLogger
+	// Translator is optional: without it (nil) queries are embedded as typed. With it a query is translated first;
+	// when the translation fails the original text is used.
+	Translator QueryTranslator
 	// Model is the embedding model the indexed vectors come from; results of any other model are
 	// never shown and a sidecar that serves another model is refused.
 	Model string
@@ -88,6 +101,15 @@ func NewSearch(deps SearchDeps, opts ...SearchOption) *Search {
 const (
 	MaxQueryRunes = 500
 	MaxHits       = 50
+	// MaxFeedback is how many liked and how many unliked images one refinement may name.
+	MaxFeedback = 5
+
+	// A refined query is the text vector plus a little of the liked images minus a little of the unliked ones.
+	// An image vector is far from a text vector, so equal weights let the image take over the query and the
+	// ranking got worse; the weights below come from an offline test on 1,002 photos (README, "Search quality"):
+	// one click on a correct hit raised the mean average precision from 0.824 to 0.858.
+	likeWeight   = 0.2
+	unlikeWeight = 0.1
 )
 
 // Hit is one search result.
@@ -100,12 +122,26 @@ type Hit struct {
 // SearchResult is the answer to a query.
 type SearchResult struct {
 	Query string
-	Model string
-	Hits  []Hit
+	// Translated is the English text the query was searched as; empty when the query was used as typed.
+	Translated string
+	Model      string
+	Hits       []Hit
+}
+
+// Refinement is a user's feedback on an earlier result list: images that are "more like this" and images that
+// are "less like this".
+type Refinement struct {
+	Like, Unlike []uuid.UUID
 }
 
 // Search finds the images that best match the text.
 func (s *Search) Search(ctx context.Context, query string, limit int) (SearchResult, error) {
+	return s.Refine(ctx, query, limit, Refinement{})
+}
+
+// Refine finds the images that best match the text, moved a little towards the liked images and away from the
+// unliked ones. Without feedback it is Search. Image IDs that are not in the index are ignored.
+func (s *Search) Refine(ctx context.Context, query string, limit int, ref Refinement) (SearchResult, error) {
 	query = strings.TrimSpace(query)
 	switch {
 	case query == "":
@@ -114,91 +150,227 @@ func (s *Search) Search(ctx context.Context, query string, limit int) (SearchRes
 		return SearchResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "the query is too long")
 	case limit < 1 || limit > MaxHits:
 		return SearchResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "limit must be between 1 and 50")
+	case len(ref.Like) > MaxFeedback || len(ref.Unlike) > MaxFeedback:
+		return SearchResult{}, domain.NewError(
+			domain.KindInvalid,
+			"invalid_input",
+			"at most 5 liked and 5 unliked images",
+		)
 	}
 
-	emb, cached, err := s.embedQuery(ctx, query)
+	prepared, cached, err := s.embedQuery(ctx, query)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	vector, refined, err := s.refine(ctx, prepared.embedding.Embedding, ref)
 	if err != nil {
 		return SearchResult{}, err
 	}
 
-	hits, err := s.Vectors.Search(ctx, emb.Embedding, limit, s.Model)
+	hits, err := s.Vectors.Search(ctx, vector, limit, s.Model)
 	if err != nil {
-		s.Log.Errorw("vector search failed", "err", err)
-		return SearchResult{}, domain.NewError(domain.KindUnavailable, "search_unavailable", "the vector search is unavailable").
-			Wrap(err)
+		return SearchResult{}, s.vectorsUnavailable("vector search failed", err)
 	}
-
-	if !cached {
-		s.cache.put(query, emb) // only a successful search proves the model matches the index
+	if !cached && prepared.complete {
+		s.cache.put(query, prepared) // only a successful search proves the model matches the index
 	}
-	hits = s.cutoff(hits)
+	// A refined vector is no longer a pure text vector, so its scores are on another scale: only the relative
+	// cut-off applies.
+	hits = s.cutoff(hits, !refined)
 
-	ids := make([]uuid.UUID, 0, len(hits))
-	for _, h := range hits {
-		if id, perr := uuid.Parse(h.ID); perr == nil {
+	out, err := s.hits(ctx, hits)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	return SearchResult{Query: query, Translated: prepared.translated, Model: s.Model, Hits: out}, nil
+}
+
+// Similar finds the images that look most like the given one, without it. Every neighbour is returned (up to
+// limit): there is no score cut-off because "the nearest images" is the question.
+func (s *Search) Similar(ctx context.Context, id uuid.UUID, limit int) (SearchResult, error) {
+	if limit < 1 || limit > MaxHits {
+		return SearchResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "limit must be between 1 and 50")
+	}
+	rows, err := s.Images.GetMany(ctx, []uuid.UUID{id})
+	if err != nil {
+		return SearchResult{}, err
+	}
+	if img, ok := rows[id]; !ok || img.Status != domain.StatusIndexed {
+		return SearchResult{}, domain.NewError(domain.KindNotFound, "not_found", "image not found or not indexed yet")
+	}
+	hits, err := s.Vectors.Recommend(ctx, []string{id.String()}, limit, s.Model)
+	if err != nil {
+		return SearchResult{}, s.vectorsUnavailable("similar search failed", err)
+	}
+	out, err := s.hits(ctx, hits)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	return SearchResult{Query: id.String(), Model: s.Model, Hits: out}, nil
+}
+
+func (s *Search) vectorsUnavailable(msg string, err error) error {
+	s.Log.Errorw(msg, "err", err)
+	return domain.NewError(domain.KindUnavailable, "search_unavailable", "the vector search is unavailable").Wrap(err)
+}
+
+// refine moves the query vector towards the liked images and away from the unliked ones. It reports whether it
+// changed anything.
+func (s *Search) refine(ctx context.Context, query []float32, ref Refinement) ([]float32, bool, error) {
+	if len(ref.Like) == 0 && len(ref.Unlike) == 0 {
+		return query, false, nil
+	}
+	ids := make([]string, 0, len(ref.Like)+len(ref.Unlike))
+	for _, id := range append(slices.Clone(ref.Like), ref.Unlike...) {
+		ids = append(ids, id.String())
+	}
+	stored, err := s.Vectors.Vectors(ctx, ids)
+	if err != nil {
+		return nil, false, s.vectorsUnavailable("loading the vectors of the feedback images failed", err)
+	}
+	out := slices.Clone(query)
+	changed := false
+	for _, group := range []struct {
+		ids    []uuid.UUID
+		weight float32
+	}{{ref.Like, likeWeight}, {ref.Unlike, -unlikeWeight}} {
+		var vecs [][]float32
+		for _, id := range group.ids {
+			if v := stored[id.String()]; len(v) == len(query) {
+				vecs = append(vecs, v)
+			}
+		}
+		if len(vecs) == 0 {
+			continue
+		}
+		changed = true
+		for _, v := range vecs {
+			norm := vectorNorm(v)
+			for i := range out {
+				out[i] += group.weight * v[i] / norm / float32(len(vecs))
+			}
+		}
+	}
+	return out, changed, nil
+}
+
+func vectorNorm(v []float32) float32 {
+	var sum float64
+	for _, x := range v {
+		sum += float64(x) * float64(x)
+	}
+	if sum == 0 {
+		return 1
+	}
+	return float32(math.Sqrt(sum))
+}
+
+// hits turns vector hits into results: it keeps the vector store's ranking and leaves out hits without a
+// database row (deleted or orphaned) and images that are not indexed (e.g. a failed re-index left the old
+// vector behind).
+func (s *Search) hits(ctx context.Context, found []qdrant.Hit) ([]Hit, error) {
+	ids := make([]uuid.UUID, 0, len(found))
+	for _, h := range found {
+		if id, err := uuid.Parse(h.ID); err == nil {
 			ids = append(ids, id)
 		}
 	}
 	rows, err := s.Images.GetMany(ctx, ids)
 	if err != nil {
-		return SearchResult{}, err
+		return nil, err
 	}
-	out := SearchResult{Query: query, Model: s.Model, Hits: make([]Hit, 0, len(hits))}
-	for _, h := range hits { // keep the vector store's ranking
+	out := make([]Hit, 0, len(found))
+	for _, h := range found {
 		id, perr := uuid.Parse(h.ID)
 		if perr != nil {
 			continue
 		}
 		img, ok := rows[id]
-		if !ok {
-			continue // vector without a database row (deleted/orphaned): not shown
+		if !ok || img.Status != domain.StatusIndexed {
+			continue
 		}
-		if img.Status != domain.StatusIndexed {
-			continue // e.g. a failed re-index left the old vector behind; only indexed images are found
+		url, serr := s.Blobs.PresignGet(ctx, img.S3Key, s.presignTTL)
+		if serr != nil {
+			return nil, domain.NewError(domain.KindUnavailable, "storage_unavailable", "could not create a download URL").
+				Wrap(serr)
 		}
-		var url string
-		if url, err = s.Blobs.PresignGet(ctx, img.S3Key, s.presignTTL); err != nil {
-			return SearchResult{}, domain.NewError(domain.KindUnavailable, "storage_unavailable", "could not create a download URL").
-				Wrap(err)
-		}
-		out.Hits = append(out.Hits, Hit{Image: img, URL: url, Score: h.Score})
+		out = append(out, Hit{Image: img, URL: url, Score: h.Score})
 	}
 	return out, nil
 }
 
-// embedQuery returns the embedding of the query (from the cache if possible) and whether it came from there.
-// It refuses an embedding of another model than the indexed one.
-func (s *Search) embedQuery(ctx context.Context, query string) (embedding.Result, bool, error) {
-	emb, cached := s.cache.get(query)
+// preparedQuery is what a text query turns into: the vector, and the English text it was computed from.
+type preparedQuery struct {
+	embedding  embedding.Result
+	translated string // empty when the vector is that of the query as typed
+	complete   bool   // false when the translation failed: the result is not cached, so a later try can succeed
+}
+
+// embedQuery returns the embedding of the query (from the cache if possible) and whether it came from there. It
+// translates the query first when a translator is set, and refuses an embedding of another model than the indexed
+// one.
+func (s *Search) embedQuery(ctx context.Context, query string) (preparedQuery, bool, error) {
+	prepared, cached := s.cache.get(query)
 	if !cached {
-		var err error
-		emb, err = s.Embedder.EmbedText(ctx, query)
+		text, translated, complete := s.translate(ctx, query)
+		emb, err := s.Embedder.EmbedText(ctx, text)
 		if errors.Is(err, embedding.ErrInvalidInput) {
-			return emb, false, domain.NewError(domain.KindInvalid, "invalid_input", "the query could not be processed")
+			return prepared, false, domain.NewError(
+				domain.KindInvalid,
+				"invalid_input",
+				"the query could not be processed",
+			)
 		}
 		if err != nil {
 			s.Log.Errorw("query embedding failed", "err", err)
-			return emb, false, domain.NewError(
+			return prepared, false, domain.NewError(
 				domain.KindUnavailable, "embedding_unavailable", "the embedding service is unavailable",
 			).Wrap(err)
 		}
+		prepared = preparedQuery{embedding: emb, translated: translated, complete: complete}
 	}
-	if emb.Model != s.Model {
-		s.Log.Errorw("sidecar model differs from the indexed model", "sidecar", emb.Model, "expected", s.Model)
-		return emb, false, domain.NewError(
+	if prepared.embedding.Model != s.Model {
+		s.Log.Errorw(
+			"sidecar model differs from the indexed model",
+			"sidecar",
+			prepared.embedding.Model,
+			"expected",
+			s.Model,
+		)
+		return prepared, false, domain.NewError(
 			domain.KindUnavailable, "model_changed", "the embedding model changed; restart the service and re-index",
 		)
 	}
-	return emb, cached, nil
+	return prepared, cached, nil
 }
 
-// cutoff drops the tail of the (best-first) hits that is too weak to be a match.
-func (s *Search) cutoff(hits []qdrant.Hit) []qdrant.Hit {
+// translate returns the text to embed, the translation when it differs from the query (else ""), and whether the
+// translation step ran to completion. A failed translation is no error for the search: the query is used as typed.
+func (s *Search) translate(ctx context.Context, query string) (string, string, bool) {
+	if s.Translator == nil {
+		return query, "", true
+	}
+	english, err := s.Translator.Translate(ctx, query)
+	if err != nil {
+		if !errors.Is(err, translate.ErrUnavailable) { // an unreachable model is logged once by the client's users
+			s.Log.Warnw("query translation failed, searching the query as typed", "err", err)
+		}
+		return query, "", false
+	}
+	if strings.EqualFold(english, query) {
+		return query, "", true
+	}
+	return english, english, true
+}
+
+// cutoff drops the tail of the (best-first) hits that is too weak to be a match. The minimum score applies only
+// when absolute is set (a plain text query).
+func (s *Search) cutoff(hits []qdrant.Hit, absolute bool) []qdrant.Hit {
 	if len(hits) == 0 {
 		return hits
 	}
 	floor := float32(math.Inf(-1)) // both cut-offs off: keep everything, negative scores included
-	if s.minScore > 0 {
+	if absolute && s.minScore > 0 {
 		floor = s.minScore
 	}
 	if best := hits[0].Score; s.relativeScore > 0 && best > 0 { // a fraction of a negative score lies above it

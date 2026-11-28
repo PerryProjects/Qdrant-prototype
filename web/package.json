@@ -10,11 +10,22 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@primeuix/themes": "2.0.3",
+    "@primevue/core": "4.5.5",
+    "@vueuse/core": "15.1.0",
+    "motion-v": "2.13.0",
+    "primeicons": "7.0.0",
+    "primevue": "4.5.5",
     "vue": "3.5.46",
     "vue-router": "5.5.3"
   },
   "devDependencies": {
+    "@primeuix/styled": "0.7.4",
+    "@primevue/icons": "4.5.5",
+    "@tailwindcss/vite": "4.3.5",
     "@vitejs/plugin-vue": "6.0.11",
+    "tailwindcss": "4.3.5",
+    "tailwindcss-primeui": "0.6.1",
     "typescript": "6.0.3",
     "vite": "8.4.0",
     "vue-tsc": "3.3.14"

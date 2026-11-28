@@ -309,12 +309,14 @@ func (h *handlers) getImage(c *echo.Context) error {
 // search godoc
 //
 //	@ID			search
-//	@Summary	Find images that match a text (German or English)
+//	@Summary	Find images that match a text (German or English), optionally refined by feedback
 //	@Tags		search
 //	@Produce	json
 //	@Security	BearerAuth
 //	@Param		q		query		string	true	"The search text, e.g. ein Hund am Strand"	maxlength(500)
 //	@Param		limit	query		int		false	"Maximum number of results"					minimum(1)	maximum(50)	default(24)
+//	@Param		like	query		string	false	"Comma-separated IDs of images that are more like this (at most 5)"
+//	@Param		unlike	query		string	false	"Comma-separated IDs of images that are less like this (at most 5)"
 //	@Success	200		{object}	SearchResponse
 //	@Failure	400		{object}	ErrorResponse
 //	@Failure	401		{object}	ErrorResponse
@@ -325,7 +327,63 @@ func (h *handlers) search(c *echo.Context) error {
 	if err != nil || limit < 1 || limit > service.MaxHits {
 		return invalid("limit must be between 1 and 50")
 	}
-	res, err := h.deps.Search.Search(c.Request().Context(), c.QueryParam("q"), limit)
+	var ref service.Refinement
+	if ref.Like, err = queryIDs(c, "like"); err != nil {
+		return err
+	}
+	if ref.Unlike, err = queryIDs(c, "unlike"); err != nil {
+		return err
+	}
+	res, err := h.deps.Search.Refine(c.Request().Context(), c.QueryParam("q"), limit, ref)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, toSearchResponse(res))
+}
+
+// queryIDs parses a comma-separated list of image IDs from the query string (empty = none).
+func queryIDs(c *echo.Context, name string) ([]uuid.UUID, error) {
+	raw := strings.TrimSpace(c.QueryParam(name))
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	ids := make([]uuid.UUID, 0, len(parts))
+	for _, part := range parts {
+		id, err := uuid.Parse(strings.TrimSpace(part))
+		if err != nil {
+			return nil, invalid(name + " must be a comma-separated list of image ids")
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// similar godoc
+//
+//	@ID			similarImages
+//	@Summary	Find the images that look most like one image
+//	@Tags		search
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		id		path		string	true	"Image ID (UUID)"
+//	@Param		limit	query		int		false	"Maximum number of results"	minimum(1)	maximum(50)	default(24)
+//	@Success	200		{object}	SearchResponse
+//	@Failure	400		{object}	ErrorResponse
+//	@Failure	401		{object}	ErrorResponse
+//	@Failure	404		{object}	ErrorResponse
+//	@Failure	503		{object}	ErrorResponse
+//	@Router		/images/{id}/similar [get]
+func (h *handlers) similar(c *echo.Context) error {
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return invalid("invalid image id")
+	}
+	limit, err := echo.QueryParamOr[int](c, "limit", defaultPageSize)
+	if err != nil || limit < 1 || limit > service.MaxHits {
+		return invalid("limit must be between 1 and 50")
+	}
+	res, err := h.deps.Search.Similar(c.Request().Context(), id, limit)
 	if err != nil {
 		return err
 	}

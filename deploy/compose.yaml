@@ -1,9 +1,26 @@
-# Local development stack. Traefik is the only public entry point (plain HTTP on 127.0.0.1:8080; add an
-# HTTPS entrypoint and set AUTH_COOKIE_SECURE=true for anything beyond local use). Run from the repository root:
+# Local development stack. Traefik is the entry point for everything that speaks HTTP (plain HTTP; add an HTTPS
+# entrypoint and set AUTH_COOKIE_SECURE=true for anything beyond a trusted network). By default it listens on
+# 127.0.0.1:8080 only. To reach it from the network set HTTP_BIND_ADDR=0.0.0.0 (and usually HTTP_PORT=80) in
+# deploy/.env; it routes by host name (deploy/traefik/dynamic.yml): s3.* is MinIO (needed for the image links),
+# qdrant.* the Qdrant dashboard, every other host the app. The direct service ports below (Postgres, RabbitMQ
+# management, MinIO, Qdrant, sidecar gRPC) stay on 127.0.0.1 unless DEV_BIND_ADDR says otherwise; none of them
+# has more than a development password, and the sidecar's gRPC has none.
+# Run from the repository root:
 #   cp deploy/.env.example deploy/.env      (adjust MODEL_* if needed)
 #   scripts/download-model.sh               (fills ./models)
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up --build
 name: image-search
+
+x-embedder-env: &embedder-env
+  MODEL_NAME: ${MODEL_NAME:-siglip2-base-patch16-224}
+  VISION_MODEL_FILE: ${VISION_MODEL_FILE:-vision_model.onnx}
+  TEXT_MODEL_FILE: ${TEXT_MODEL_FILE:-text_model.onnx}
+  TOKENIZER_FILE: ${TOKENIZER_FILE:-tokenizer.json}
+  IMAGE_SIZE: ${IMAGE_SIZE:-224}
+  TEXT_MAX_LEN: ${TEXT_MAX_LEN:-64}
+  PAD_TOKEN_ID: ${PAD_TOKEN_ID:-} # empty = the tokenizer's <pad>; SigLIP v1 pads with </s> (id 1)
+  MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-16}
+  BATCH_MAX_WAIT_MS: ${BATCH_MAX_WAIT_MS:-5}
 
 x-app-env: &app-env
   POSTGRES_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/images
@@ -13,9 +30,10 @@ x-app-env: &app-env
   S3_ACCESS_KEY: ${S3_ACCESS_KEY}
   S3_SECRET_KEY: ${S3_SECRET_KEY}
   S3_BUCKET: images
-  QDRANT_URL: http://qdrant:6333
+  QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333} # Qdrant Cloud: set QDRANT_URL and QDRANT_API_KEY in deploy/.env
+  QDRANT_API_KEY: ${QDRANT_API_KEY:-}
   QDRANT_COLLECTION: ${QDRANT_COLLECTION:-images}
-  EMBEDDER_ADDR: embedder:8082
+  EMBEDDER_ADDR: ${EMBEDDER_ADDR:-embedder:8082}
   LOG_LEVEL: ${LOG_LEVEL:-info}
 
 services:
@@ -29,11 +47,11 @@ services:
       - --providers.file.watch=true
       - --ping=true # health endpoint for the healthcheck below (internal port only)
       - --accesslog=true
-    ports: ["127.0.0.1:${HTTP_PORT:-8080}:80"]
+    ports: ["${HTTP_BIND_ADDR:-127.0.0.1}:${HTTP_PORT:-8080}:80"]
     volumes: ["./traefik:/etc/traefik/dynamic:ro"]
     networks:
       default:
-        ipv4_address: 172.30.77.2 # fixed, so the API can trust exactly this proxy (see HTTP_TRUSTED_PROXIES)
+        ipv4_address: 172.30.77.250 # fixed and high, so no auto-assigned service IP takes it; lets the API trust exactly this proxy (see HTTP_TRUSTED_PROXIES)
     depends_on:
       api: { condition: service_healthy }
     healthcheck:
@@ -61,11 +79,17 @@ services:
       HTTP_ADDR: 0.0.0.0:8080
       # Trust X-Forwarded-For only from Traefik; it replaces any value a client sends. Without this the
       # per-IP login rate limit would count every client as the proxy.
-      HTTP_TRUSTED_PROXIES: 172.30.77.2/32
+      HTTP_TRUSTED_PROXIES: 172.30.77.250/32
       # Plain HTTP on localhost: the refresh cookie cannot be "Secure" there. Set true behind TLS.
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
       AUTH_BOOTSTRAP_EMAIL: ${AUTH_BOOTSTRAP_EMAIL:-}
       AUTH_BOOTSTRAP_PASSWORD: ${AUTH_BOOTSTRAP_PASSWORD:-}
+      # Result cut-offs depend on the model (README, "Search quality"); empty = the built-in defaults.
+      SEARCH_MIN_SCORE: ${SEARCH_MIN_SCORE:-}
+      SEARCH_RELATIVE_SCORE: ${SEARCH_RELATIVE_SCORE:-}
+      # Query translation (German to English) by the `translate` service. Off while TRANSLATE_URL is empty; to use
+      # it set TRANSLATE_URL=http://translate:8000 and start the translate (or gpu) profile.
+      TRANSLATE_URL: ${TRANSLATE_URL:-}
     expose: ["8080"] # reachable through Traefik only
     stop_grace_period: 30s # http.shutdown_timeout is 20 s; Docker's default of 10 s would cut the draining short
     depends_on:
@@ -112,19 +136,11 @@ services:
 
   embedder:
     build: { context: .., dockerfile: deploy/Dockerfile.embedder }
-    environment:
-      MODEL_NAME: ${MODEL_NAME:-siglip2-base-patch16-224}
-      VISION_MODEL_FILE: ${VISION_MODEL_FILE:-vision_model.onnx}
-      TEXT_MODEL_FILE: ${TEXT_MODEL_FILE:-text_model.onnx}
-      TOKENIZER_FILE: ${TOKENIZER_FILE:-tokenizer.json}
-      IMAGE_SIZE: ${IMAGE_SIZE:-224}
-      TEXT_MAX_LEN: ${TEXT_MAX_LEN:-64}
-      PAD_TOKEN_ID: ${PAD_TOKEN_ID:-} # empty = the tokenizer's <pad>; SigLIP v1 pads with </s> (id 1)
-      MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-16}
-      BATCH_MAX_WAIT_MS: ${BATCH_MAX_WAIT_MS:-5}
+    environment: *embedder-env
+    ports: ["${DEV_BIND_ADDR:-127.0.0.1}:8083:8082"] # gRPC on the host, for benchmarks (scripts/bench)
     stop_grace_period: 30s
     volumes: ["../models:/models:ro"]
-    healthcheck:
+    healthcheck: &embedder-health
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
       interval: 10s
       timeout: 3s
@@ -132,10 +148,48 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  # GPU variant of the sidecar (needs the NVIDIA container runtime, e.g. Docker Desktop with WSL2 GPU support).
+  # Start it with `--profile gpu`; to let api and worker use it set EMBEDDER_ADDR=embedder-gpu:8082 in deploy/.env.
+  embedder-gpu:
+    profiles: [gpu]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.embedder
+      args: { CARGO_FEATURES: cuda, ORT_PIP_PACKAGE: onnxruntime-gpu, ORT_EXTRAS: "[cuda,cudnn]" }
+    environment:
+      <<: *embedder-env
+      DEVICE: cuda
+      # The GPU sidecar may serve another, larger model than the CPU one (the large model manages about 1 image/s on
+      # the CPU, see the README, "Choosing a model"). The GPU_* variables fall back to the plain ones.
+      MODEL_NAME: ${GPU_MODEL_NAME:-${MODEL_NAME:-siglip2-base-patch16-224}}
+      VISION_MODEL_FILE: ${GPU_VISION_MODEL_FILE:-${VISION_MODEL_FILE:-vision_model.onnx}}
+      TEXT_MODEL_FILE: ${GPU_TEXT_MODEL_FILE:-${TEXT_MODEL_FILE:-text_model.onnx}}
+      TOKENIZER_FILE: ${GPU_TOKENIZER_FILE:-${TOKENIZER_FILE:-tokenizer.json}}
+      IMAGE_SIZE: ${GPU_IMAGE_SIZE:-${IMAGE_SIZE:-224}}
+      PAD_TOKEN_ID: ${GPU_PAD_TOKEN_ID:-${PAD_TOKEN_ID:-}}
+    ports: ["${DEV_BIND_ADDR:-127.0.0.1}:8084:8082"]
+    deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }] } } }
+    stop_grace_period: 30s
+    volumes: ["../models:/models:ro"]
+    healthcheck: *embedder-health
+    restart: unless-stopped
+
+  # Translates German search queries to English (README, "Search quality" > "Translating German queries"): Marian on
+  # the CPU, about 300 MB of memory, no GPU. It also runs with the gpu profile, so the usual command starts it.
+  translate:
+    profiles: [translate, gpu]
+    build: { context: .., dockerfile: deploy/Dockerfile.translate }
+    ports: ["${DEV_BIND_ADDR:-127.0.0.1}:8000:8000"] # no authentication: keep it on loopback
+    restart: unless-stopped
+
   qdrant:
     image: qdrant/qdrant:v1.20.2
+    environment:
+      # Empty = no authentication. With a key, every request needs the `api-key` header; api and worker send
+      # QDRANT_API_KEY already. (With Qdrant Cloud that variable holds the cloud key, which is harmless here.)
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
     volumes: ["qdrant:/qdrant/storage"]
-    ports: ["127.0.0.1:6333:6333"]
+    ports: ["${DEV_BIND_ADDR:-127.0.0.1}:6333:6333"]
     restart: unless-stopped
 
   postgres:
@@ -148,7 +202,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: images
     volumes: ["pgdata:/var/lib/postgresql"]
-    ports: ["127.0.0.1:5432:5432"] # for `task db:diff`, `task db:apply` and `task gen:db` on the host
+    ports: ["${DEV_BIND_ADDR:-127.0.0.1}:5432:5432"] # for `task db:diff`, `task db:apply` and `task gen:db` on the host
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U app -d images"]
       interval: 5s
@@ -161,7 +215,7 @@ services:
       RABBITMQ_DEFAULT_USER: app
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
     volumes: ["rabbitmq:/var/lib/rabbitmq"]
-    ports: ["127.0.0.1:15672:15672"] # management UI
+    ports: ["${DEV_BIND_ADDR:-127.0.0.1}:15672:15672"] # management UI
     restart: unless-stopped
 
   minio:
@@ -170,7 +224,7 @@ services:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
     volumes: ["minio:/data"]
-    ports: ["127.0.0.1:9000:9000"]
+    ports: ["${DEV_BIND_ADDR:-127.0.0.1}:9000:9000"]
     restart: unless-stopped
 
 networks:

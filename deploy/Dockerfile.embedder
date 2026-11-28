@@ -1,17 +1,21 @@
 # Embedding sidecar (Rust, ONNX Runtime loaded dynamically).
 #
 # The ONNX Runtime shared library is taken from the official `onnxruntime` PyPI wheel (CPU build).
-# For GPU, build with --build-arg CARGO_FEATURES=cuda --build-arg ORT_PIP_PACKAGE=onnxruntime-gpu and
-# use a CUDA/cuDNN runtime base image matching that wheel (not covered by this file; untested).
+# GPU (compose service `embedder-gpu`): CARGO_FEATURES=cuda ORT_PIP_PACKAGE=onnxruntime-gpu ORT_EXTRAS="[cuda,cudnn]".
+# The extras pull the CUDA and cuDNN libraries that the wheel needs as pip packages; they are copied next to
+# libonnxruntime. The host needs an NVIDIA driver that supports the CUDA version of the wheel (13.x for 1.32).
 ARG ORT_VERSION=1.32.0
 ARG ORT_PIP_PACKAGE=onnxruntime
+ARG ORT_EXTRAS=""
 
 FROM python:3.13-slim-bookworm AS ort
 ARG ORT_VERSION
 ARG ORT_PIP_PACKAGE
-RUN pip install --no-cache-dir "${ORT_PIP_PACKAGE}==${ORT_VERSION}" \
+ARG ORT_EXTRAS
+RUN pip install --no-cache-dir "${ORT_PIP_PACKAGE}${ORT_EXTRAS}==${ORT_VERSION}" \
  && mkdir -p /opt/onnxruntime \
- && cp /usr/local/lib/python3.13/site-packages/onnxruntime/capi/libonnxruntime*.so* /opt/onnxruntime/
+ && cp /usr/local/lib/python3.13/site-packages/onnxruntime/capi/libonnxruntime*.so* /opt/onnxruntime/ \
+ && { find /usr/local/lib/python3.13/site-packages/nvidia -name '*.so*' -exec cp -P {} /opt/onnxruntime/ \; 2>/dev/null || true; }
 
 FROM rust:1.97-bookworm AS build
 ARG CARGO_FEATURES=""
@@ -35,6 +39,7 @@ RUN apt-get update \
 COPY --from=ort /opt/onnxruntime /opt/onnxruntime
 COPY --from=build /build/embedder/target/release/embedder /usr/local/bin/embedder
 ENV ORT_DYLIB_PATH=/opt/onnxruntime/libonnxruntime.so.${ORT_VERSION} \
+    LD_LIBRARY_PATH=/opt/onnxruntime \
     MODEL_DIR=/models \
     LISTEN_ADDR=0.0.0.0:8081 \
     GRPC_ADDR=0.0.0.0:8082

@@ -1,4 +1,4 @@
-import { ApiError, send } from './http'
+import { ApiError, networkError, send, toApiError } from './http'
 import { clearSession, refreshSession, session } from './session'
 import { router } from './router'
 
@@ -25,6 +25,8 @@ export interface SearchHit {
 
 export interface SearchResponse {
   query: string
+  // The English text that was actually searched, when the server translated the query (absent otherwise).
+  translated_query?: string
   model: string
   results: SearchHit[]
 }
@@ -35,12 +37,9 @@ export interface Stats {
   failed: number
 }
 
-// Authenticated request: adds the Bearer header and, on a 401, performs one
-// (shared) refresh and retries once. A failed refresh sends the user to /login.
-async function authed<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const attempt = (token: string) =>
-    send<T>(path, { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } })
-
+// Runs `attempt` with the Bearer token and, on a 401, performs one (shared) refresh and retries once.
+// A failed refresh sends the user to /login.
+async function withAuth<T>(attempt: (token: string) => Promise<T>): Promise<T> {
   const used = session.token
   try {
     return await attempt(used)
@@ -56,6 +55,9 @@ async function authed<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 }
 
+const authed = <T>(path: string, init: RequestInit = {}) =>
+  withAuth((token) => send<T>(path, { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } }))
+
 export const listImages = (cursor = '', limit = 24) =>
   authed<{ items: ImageItem[]; next_cursor?: string }>(
     `/images?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
@@ -63,17 +65,65 @@ export const listImages = (cursor = '', limit = 24) =>
 
 export const getImage = (id: string) => authed<ImageItem>(`/images/${encodeURIComponent(id)}`)
 
-export function uploadImage(file: File) {
-  const form = new FormData()
-  form.append('file', file)
-  return authed<{ id: string; status: ImageStatus; queued: boolean }>('/images', {
-    method: 'POST',
-    body: form,
-  })
+export interface UploadResult {
+  id: string
+  status: ImageStatus
+  queued: boolean
 }
 
-export const search = (q: string, limit = 24) =>
-  authed<SearchResponse>(`/search?q=${encodeURIComponent(q)}&limit=${limit}`)
+// Upload via XHR, because fetch reports no upload progress. Goes through the same 401-refresh logic.
+export function uploadImage(file: File, onProgress?: (fraction: number) => void): Promise<UploadResult> {
+  return withAuth(
+    (token) =>
+      new Promise<UploadResult>((resolve, reject) => {
+        const xhr = new XMLHttpRequest()
+        xhr.open('POST', '/api/v1/images')
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+        xhr.responseType = 'json'
+        xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total)
+        xhr.onerror = () => reject(networkError())
+        xhr.onload = () =>
+          xhr.status >= 200 && xhr.status < 300 ? resolve(xhr.response) : reject(toApiError(xhr.status, xhr.response))
+        const form = new FormData()
+        form.append('file', file)
+        xhr.send(form)
+      }),
+  )
+}
+
+export interface SearchOptions {
+  limit?: number
+  like?: string[]
+  unlike?: string[]
+  signal?: AbortSignal
+}
+
+// like/unlike (at most 5 IDs each) refine the query; older backends ignore them.
+export function search(q: string, { limit = 24, like = [], unlike = [], signal }: SearchOptions = {}) {
+  const p = new URLSearchParams({ q, limit: String(limit) })
+  if (like.length) p.set('like', like.slice(0, 5).join(','))
+  if (unlike.length) p.set('unlike', unlike.slice(0, 5).join(','))
+  return authed<SearchResponse>(`/search?${p}`, { signal })
+}
+
+// Images most similar to the given one (without itself). Same response shape as search.
+export const similar = (id: string, limit = 24, signal?: AbortSignal) =>
+  authed<SearchResponse>(`/images/${encodeURIComponent(id)}/similar?limit=${limit}`, { signal })
+
+// Presigned image URLs expire after ~15 minutes. On an <img> error, fetch a fresh URL once per item and URL.
+const renewed = new Set<string>()
+export async function renewUrl(item: { id: string; url: string }): Promise<boolean> {
+  if (renewed.has(item.url)) return false
+  renewed.add(item.url)
+  try {
+    const fresh = await getImage(item.id)
+    if (fresh.url === item.url) return false
+    item.url = fresh.url
+    return true
+  } catch {
+    return false
+  }
+}
 
 export const adminStats = () => authed<Stats>('/admin/stats')
 

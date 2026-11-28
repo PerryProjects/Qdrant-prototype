@@ -102,12 +102,19 @@ type SearchHit struct {
 type SearchResponse struct {
 	Query string `json:"query"`
 	// Embedding model that produced the indexed vectors.
-	Model   string      `json:"model"`
-	Results []SearchHit `json:"results"`
+	// TranslatedQuery is the English text that was searched when the query was translated; absent otherwise.
+	TranslatedQuery string      `json:"translated_query,omitempty" example:"dog on the beach"`
+	Model           string      `json:"model"`
+	Results         []SearchHit `json:"results"`
 }
 
 func toSearchResponse(r service.SearchResult) SearchResponse {
-	out := SearchResponse{Query: r.Query, Model: r.Model, Results: make([]SearchHit, len(r.Hits))}
+	out := SearchResponse{
+		Query:           r.Query,
+		TranslatedQuery: r.Translated,
+		Model:           r.Model,
+		Results:         make([]SearchHit, len(r.Hits)),
+	}
 	for i, h := range r.Hits {
 		out.Results[i] = SearchHit{
 			ID:          h.ID.String(),

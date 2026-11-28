@@ -44,6 +44,27 @@ need the Docker socket. It listens on plain HTTP only. For anything beyond local
 certificates, and set `AUTH_COOKIE_SECURE=true`. It has a fixed address in the Compose network, and the API trusts
 `X-Forwarded-For` from that address only (`HTTP_TRUSTED_PROXIES`); Traefik replaces any such header sent by a client.
 
+[[network]]
+Reaching it from the network::
+By default every port listens on `127.0.0.1`. To use the stack from other devices, set in `deploy/.env`:
++
+[source,bash]
+----
+HTTP_BIND_ADDR=0.0.0.0              # Traefik on all interfaces
+HTTP_PORT=80
+S3_PUBLIC_ENDPOINT=s3.example.lan   # the browser loads images from presigned URLs, so MinIO needs a name of its own
+S3_ACCESS_KEY=…  S3_SECRET_KEY=…    # random values instead of the development defaults
+QDRANT_API_KEY=…                    # random; Qdrant (the container) then requires the key from every client
+----
++
+and let a wildcard DNS record (`*.example.lan`) point at the machine. Traefik routes by host name
+(`deploy/traefik/dynamic.yml`): `s3.*` goes to MinIO, `qdrant.*` to the Qdrant dashboard
+(`http://qdrant.example.lan/dashboard`, enter the key), every other host, including the bare IP, to the app. The direct
+ports of Postgres, RabbitMQ management, MinIO, Qdrant and the sidecar's gRPC stay on `127.0.0.1` (`DEV_BIND_ADDR`):
+they only have development passwords, and gRPC has none. The stack speaks plain HTTP, so use it on a trusted network.
+Whether another device can connect also depends on the host's firewall (on Windows with Docker Desktop, the inbound
+rule for the port); that is not part of the stack.
+
 Without Docker:
 
 [source,bash]
@@ -127,8 +148,25 @@ adapters; every other package declares the interfaces it needs. Components take 
 | `schema.sql` (desired state), `migrations/` (Atlas)
 
 | `web/`, `embedder/`, `proto/`
-| Vue frontend, Rust sidecar, gRPC contract
+| Vue frontend (PrimeVue 4, Tailwind 4, motion-v), Rust sidecar, gRPC contract
 |===
+
+== Frontend
+
+Vue 3 with PrimeVue 4 (styled mode, Aura preset with its own primary colour), Tailwind CSS 4 and motion-v for the
+animations (switched off with `prefers-reduced-motion`). German UI, light and dark theme (system setting, switch in the
+header), a tab bar at the bottom on phones. The pages: search with a masonry grid and a lightbox ("similar images",
+"more / less like this"), upload with drag and drop, paste, camera and real progress, library with infinite scroll,
+admin statistics, login. The routes are loaded on demand.
+
+The server sends `style-src 'self'`, which blocks the `<style>` tags PrimeVue normally adds at runtime. So the theme and
+the styles of the components in the `STYLED` list of `web/vite.config.ts` are rendered into a CSS file at build time and
+PrimeVue runs with its own style injection switched off. If you use a new PrimeVue component, add it to that list,
+otherwise it appears unstyled. The theme-init script that avoids a flash in dark mode is a file (`public/theme-init.js`)
+for the same reason.
+
+The GIFs in <<Demo>> show the previous interface, and `scripts/demo/record.cjs` still targets its selectors, so the
+recordings cannot be reproduced with this frontend until it is adapted.
 
 == Development
 
@@ -197,9 +235,13 @@ Errors always look like `{"error":{"code":"…","message":"…"}}`. Protected ro
 | user
 | keyset pagination, newest first
 
-| `GET /api/v1/search?q=&limit=`
+| `GET /api/v1/search?q=&limit=&like=&unlike=`
 | user
-|
+| `translated_query` in the answer is the English text that was searched, if the query was translated. `like` / `unlike`: comma-separated image IDs (at most 5 each) that are "more / less like this"; the query vector moves a little towards the liked and away from the unliked images, see <<Search quality>>
+
+| `GET /api/v1/images/{id}/similar?limit=`
+| user
+| image to image: the nearest images (Qdrant recommend), without the image itself and without a score cut-off; 404 until the image is indexed
 
 | `GET /api/v1/admin/stats`, `POST /api/v1/admin/reindex?scope=unindexed\|all`
 | admin
@@ -297,8 +339,12 @@ validates only what it needs. The defaults live in `internal/config/load.go`.
 | per client IP, shared by all replicas; `0` disables
 
 | `search.min_score`, `search.relative_score`
-| `0.07`, `0.6`
+| `0.07`, `0.7`
 | drop hits below this cosine similarity, or below this fraction of the best hit; `0` turns each off (see <<Search quality>>)
+
+| `translate.url`, `translate.timeout`
+| empty, `3s`
+| translate German queries to English with the translation service before searching; empty URL = off (see <<translation>>)
 
 | `search.cache_size`
 | `1000`
@@ -315,21 +361,233 @@ validates only what it needs. The defaults live in `internal/config/load.go`.
 
 == Search quality
 
-Measured on 177 labelled images (Food-101, Oxford pets, Stanford Cars, Oxford Flowers and the demo photos) with 53
-German and English queries plus 16 queries for things that are not in the set, using SigLIP 2 Base through the real
-sidecar (`scripts/eval/`, rerun it for another model or your own images):
+Two evaluation sets, because a single easy one cannot tell models apart:
 
-* Ranking is good (mean average precision 0.98; 0.999 for English, 0.95 for German single words). Plain queries are
-  best: wrapping them in "a photo of …" lowered it to 0.88, so queries are sent as typed.
-* Returning the nearest `limit` images for every query is what made a drill show up for "red sport car": precision was
-  8%. `search.min_score` (cosine 0.07) together with `search.relative_score` (0.6 of the best hit) gives 96% precision
-  at 91% recall, and 88% of queries for something not in the library (elephant, spaceship, piano, …) return nothing.
+* **A**: 158 labelled images (Food-101, Oxford pets, Stanford Cars, Oxford Flowers; `scripts/eval/fetch_hf.py`) with the
+  queries of `scripts/eval/queries.py` and 16 queries for things that are not in the set. Mean average precision (mAP)
+  is 0.99 for every model below: saturated.
+* **B**: the 1,002 photos of the development library (Wikimedia Commons, about 4 per topic) with 223 topics asked in
+  German and English (446 query texts: 198 single topics, 25 categories such as "something you play music with") and 10
+  topics that are not in the library. The label is the topic word in the file name, so it is noisy (Commons' search
+  returns the odd wrong picture) and incomplete for the categories; that affects every model equally. **The photos
+  and these scripts are not part of the repository**, so B cannot be rerun from it.
+
+[[models]]
+=== Models
+
+All through the real sidecar on the GPU, same queries, mAP on B (95% interval of the difference to Base from a paired
+bootstrap over the 446 queries):
+
+[cols="3,1,1,2,2"]
+|===
+| Model (ONNX, fp32 unless noted) | Dim | mAP on B | Difference to Base | 1,002 photos embedded in
+
+| SigLIP 2 Base, 224 px | 768 | 0.766 | – | 5.4 s
+| SigLIP 2 Large, 256 px | 1024 | 0.793 | +0.027 [+0.017, +0.038] | 14 s
+| SigLIP 2 So400m (patch 14), 384 px | 1152 | 0.798 | +0.032 [+0.022, +0.043] | 37 s
+| the same, fp16 | 1152 | 0.797 | equal to fp32 (vector cosine at least 0.99993) | 21 s
+| SigLIP 2 So400m (patch 16), 512 px | 1152 | 0.795 | +0.030 [+0.019, +0.041] | 52 s
+| SigLIP 2 Giant, 384 px | 1536 | 0.806 | +0.040 [+0.029, +0.052]; +0.008 [-0.000, +0.016] over So400m | 54 s
+|===
+
+A larger model helps, but by three points of mAP, not more, and the largest one is not clearly better than So400m.
+So400m 384 px in fp16 is the recommendation for a GPU: Giant needs about 7.5 GB of weights for +0.008 that the
+interval does not separate from zero. On the CPU So400m manages about 1 image/s and a query takes 122 ms (<<gpu>>),
+so Base stays the default for CPU-only use. One more thing larger models do not do: say "nothing matches". The
+separation of the best score of a real query from that of a topic that is not in the library (AUC) got worse, 0.948
+for Base, 0.928 for So400m, 0.905 for Giant.
+
+To use it: download the files, point the GPU sidecar at them and re-index into a new collection (the vectors have 1152
+dimensions and are not comparable with the old ones):
+
+[source,bash]
+----
+REPO=onnx-community/siglip2-so400m-patch14-384-ONNX ONNX_SUFFIX=_fp16 MODEL_DIR=models/so400m-patch14-384 scripts/download-model.sh
+----
+
+[source,bash]
+----
+# deploy/.env
+GPU_MODEL_NAME=siglip2-so400m-patch14-384
+GPU_VISION_MODEL_FILE=so400m-patch14-384/vision_model_fp16.onnx
+GPU_TEXT_MODEL_FILE=so400m-patch14-384/text_model_fp16.onnx
+GPU_TOKENIZER_FILE=so400m-patch14-384/tokenizer.json
+GPU_IMAGE_SIZE=384
+EMBEDDER_ADDR=embedder-gpu:8082
+QDRANT_COLLECTION=images_so400m
+SEARCH_MIN_SCORE=0.08
+SEARCH_RELATIVE_SCORE=0.7
+----
+
+then `docker compose … --profile gpu up -d embedder-gpu api worker` and `POST /api/v1/admin/reindex?scope=all`.
+
+[[translation]]
+=== Translating German queries
+
+German queries rank worse than English ones: on B the same 223 topics reach 0.771 mAP in German and 0.824 in English
+(So400m, +0.053 [+0.035, +0.073]; this is the ceiling, the English texts are the references). The `translate` service
+(Compose profile `translate` or `gpu`) translates German queries to English before they are embedded: Marian
+`opus-mt-de-en` (75 M parameters) run by CTranslate2 in int8 on the CPU, behind a language detector. The API reports the
+English text in `translated_query`, and the frontend shows it ("gesucht als …").
+
+Translators, on the 223 German queries (mAP when the translation replaces the query; difference to German). The language
+models ran in Ollama (4-bit) or vLLM (FP8); Marian is the one that ships:
+
+[cols="3,2,2,2"]
+|===
+| Translator | mAP | Difference to German | Median latency
+
+| German, as typed | 0.771 | – | –
+| `qwen3-vl:4b-instruct`, instruction only | 0.780 | +0.009 [-0.010, +0.026] | 0.71 s (4 at once)
+| `translategemma:4b`, its own prompt | 0.808 | +0.037 [+0.017, +0.057] | 49 ms
+| `gemma3:4b` (Ollama), instruction and five examples | 0.816 | +0.045 [+0.024, +0.065] | 142 ms
+| Gemma 3 4B FP8 (vLLM, 6 GiB of GPU memory), the best prompt | 0.811 | +0.040 [+0.020, +0.061] | 47 ms
+| Marian, PyTorch on the CPU | 0.795 | +0.024 [+0.004, +0.045] | 41 ms
+| **Marian, CTranslate2 int8 on the CPU (in use)** | **0.794** | **+0.023 [+0.003, +0.043]** | **7 ms** (111 MiB)
+| perfect translation (the references) | 0.824 | +0.053 | –
+|===
+
+The language models were better on German (0.811 against 0.794 mAP) and in the API test below (F1 0.630 against 0.615), but
+the vLLM one needs the GPU (6 GiB) and a 36 GB image and takes one to three minutes to start, while Marian runs in 111 MiB
+of memory without a GPU and answers in 7 ms. Over all queries, German and English, Marian costs 0.009 mAP (0.808 against
+0.817). Averaging the original and the translated vector is worse than replacing (+0.025 for Marian).
+
+*Marian needs a language gate.* It translates everything as if it were German and turns English into nonsense: 17 of the
+223 English queries changed ("barn" to "total", "deer" to "of the", "ambulance" to "outpatients", "sunglasses" to a
+string of s). Without a gate the mAP over all queries is 0.789 (English 0.784). The service therefore detects the
+language first (`lingua`, German against English) and translates only text that is German with at least 0.5
+probability, so the English queries stay as they are: 0.808 (German 0.791, English 0.824), against 0.809 for a perfect
+gate. The detector is not perfect: on single words it recognised 200 of the 223 German queries, and missed real words
+such as "Wal", "Hai", "Hase", "Bett" and "Brot"; those are searched as typed, as before. It took 18 English words for
+German; the translation of most of them is the word itself. Raising the threshold to 0.7 or 0.9 loses more German than it
+saves (0.804 and 0.801). Phrases are detected better than single words.
+
+Through the real API with the cut-offs `0.08 / 0.7` (all 446 query texts, precision and recall pooled over what a user
+sees):
+
+[cols="2,1,1,1,1"]
+|===
+| | Precision | Recall | F1 | AP over the returned list
+
+| German, no translation | 0.683 | 0.486 | 0.568 | 0.560
+| German, Marian | 0.592 | 0.641 | 0.615 | 0.640
+| German, Gemma 3 FP8 in vLLM (for comparison) | 0.603 | 0.661 | 0.630 | 0.662
+| English, no translation | 0.629 | 0.656 | 0.642 | 0.675
+| English, Marian service | 0.627 | 0.652 | 0.640 | 0.670
+|===
+
+German now sits closer to English; precision falls a little because the cut-offs were tuned on English scores. How it
+behaves:
+
+* A query is translated once; the vector and the translation are cached together (`search.cache_size`). A new query
+  costs 16 to 50 ms in total (the translation about 7 ms), a cached one 3 ms.
+* The translator is optional and never fails a search: on any error the query is used as typed, and nothing is cached
+  for it. After a failure the client refuses calls for 30 seconds, so a service that is down does not add its timeout (3 s)
+  to every search; only the search that meets the outage first waits that long. When the service is back, translation
+  resumes on its own (tested by stopping and starting the `translate` service).
+* The translations are literal and sometimes plural ("race cars", "a four-legged friend" for "ein Vierbeiner"): the
+  embedding model copes with that, a language model would phrase them better.
+* Only German is translated. Other languages are not (the detector knows two languages, and a French query may be taken
+  for either); that was not measured.
+
+Settings: `TRANSLATE_URL=http://translate:8000` in `deploy/.env` (empty = off), `translate.timeout` (3 s).
+`GERMAN_THRESHOLD` (default 0.5), `INTER_THREADS` and `INTRA_THREADS` are environment variables of the service. `docker
+compose … --profile translate up -d` (or `--profile gpu`) builds and starts it. The image (764 MB) converts the model
+while it is built, which needs PyTorch and the network (the first stage only), and runs a self-test that fails the
+build if German is not translated or English is changed. The service has no authentication; its port stays on `127.0.0.1`.
+
+=== Result cut-offs
+
+Without a cut-off every query returns its nearest `limit` images, however unrelated. `search.min_score` (a cosine) and
+`search.relative_score` (a fraction of the best hit) drop the tail. The right pair depends on the model and on how
+many images a typical query matches, and the two sets disagree: F1 over all returned hits (precision and recall pooled
+over the queries):
+
+[cols="2,1,1,1,1"]
+|===
+| Model, min / relative | F1 on A | F1 on B | precision on B | topics not in the library answered with nothing (B)
+
+| Base 0.07 / 0.6 (old default) | 0.942 | 0.476 | 0.34 | 0%
+| Base 0.07 / 0.7 (new default) | 0.914 | 0.591 | 0.51 | 0%
+| Base 0.07 / 0.8 | 0.786 | 0.615 | 0.68 | 0%
+| So400m 0.07 / 0.6 | 0.906 | 0.617 | 0.54 | 35%
+| So400m 0.07 / 0.7 | 0.859 | 0.654 | 0.67 | 35%
+| So400m 0.08 / 0.7 (used here) | 0.816 | 0.643 | 0.69 | 60%
+|===
+
+On A, where a class has 8 to 32 matching images, 0.6 is best; on B, with about 4 per topic, 0.7 to 0.8. The default is
+now 0.07 / 0.7, the best average over both sets for Base (the old 0.6 gave a precision of 0.34 on a library of 1,000
+photos: two of three hits were wrong). For So400m `0.08 / 0.7` drops 12 of the 20 absent-topic queries to an empty list at a cost of recall;
+that is a choice of precision over recall. Both pairs were tuned on the same B library they are reported on, so the
+figures are optimistic. Scores are cosine similarities, whose scale belongs to the model: for another model set both to
+`0` and measure first.
+
+=== Tried and not shipped
+
+Each of these was measured offline on the real vectors of Base and So400m (mAP difference on B, 95% interval); none was
+worth shipping:
+
+* *Prompt templates* ("a photo of …"): replacing the query lowers mAP (So400m -0.038, Base -0.028); averaging the vectors
+  of three phrasings is -0.005 / 0.000; fusing the three rankings with reciprocal rank fusion is -0.011 / -0.005.
+  Queries are sent as typed.
+* *Automatic pseudo-relevance feedback* (the top hits averaged into the query): -0.024 to -0.053.
+* *Hubness correction* (an image that matches everything is penalised by its mean similarity to 1,000 generic ImageNet
+  class names; it could be a payload field and a Qdrant score formula): +0.008 [+0.004, +0.012] on So400m, +0.005 on Base,
+  and no better rejection of absent topics. Too little for an index-time state per image.
+* *Tiles* (five overlapping crops per 1,920 px photo as a Qdrant multivector with MaxSim, because the model only sees
+  384 px): the maximum over the crops lowers mAP by 0.020, the average of all six by 0.010, and mixing the global vector with
+  the best crop gains 0.003 to 0.004.
+* *Adaptive cut-offs* (z-score of the hit scores, gap to the 100th hit): not better than the fixed pair.
+* *Other similarity measures.* The embeddings are unit vectors, so cosine, dot product, Euclidean distance and a
+  Gaussian kernel `exp(-d²/2σ²)` give the same ranking (`‖a-b‖² = 2 - 2·cos`); the mAP is identical (0.797 and 0.766).
+  Manhattan distance is worse (-0.28 / -0.21 mAP). Centring the query and image vectors by the mean of the text and
+  image side: +0.005 [+0.001, +0.009] on So400m, +0.002 (not significant) on Base, and -0.005 / -0.009 when centred fully.
+  Whitening with the covariance of the images (Mahalanobis): +0.002 to +0.003 (not significant) or much worse with few
+  components. *k-means*: adding the similarity to the image's cluster centroid (32 to 400 clusters) lowers mAP by 0.002
+  to 0.026 and the best F1 stays at 0.60 to 0.66 against 0.656; searching only the nearest clusters, as an IVF index
+  does, loses -0.32 (1 of 32 clusters) and -0.16 mAP (3 of 32): a text query does not land near the centroid of the
+  images it matches. Qdrant uses an HNSW graph, which is not affected (recall 0.998 against exact search, see
+  <<Qdrant>>).
+
+* *Image captions for a hybrid (dense plus keyword) search.* `qwen3-vl:4b-instruct` described all 1,002 photos (one
+  sentence and 8 to 12 keywords, 0.75 s per photo, 10 minutes with four requests at once). A keyword score over the
+  captions (IDF, BM25 weights for the documents) reaches 0.722 mAP alone against 0.820 for the dense search (both with
+  translated queries); the categories are worse, 0.43 against 0.65. Fusing both is worse than the dense search alone,
+  by -0.050 with reciprocal rank fusion (k=2; -0.093 with k=60), -0.027 with distribution-based fusion, and -0.017 /
+  -0.032 / -0.045 as a weighted sum (weights 0.01 / 0.02 / 0.04). Keywords only with a weight of 0.01: +0.001 to
+  +0.002, not significant. Embedding the captions with the SigLIP text tower as a second vector does not work (mAP
+  0.06 alone, -0.16 to -0.47 mixed in): that tower is not trained to compare texts. The labels are noisy (one
+  "seagull" photo is a biplane named Seagull, and the caption says so), which hurts every method alike but may
+  understate captions where the caption is right and the label is wrong. Captions, a Postgres column, the worker
+  step and sparse vectors in Qdrant were therefore not built.
+* *Other embedding models instead of SigLIP 2 + translation.* Same 1,002 photos and 446 queries, mAP (difference to
+  SigLIP 2 with the Gemma/vLLM translator, 0.817, with 95% interval): `jina-clip-v2` (94 languages, CC-BY-NC-4.0 licence, ONNX on the CPU with my own
+  preprocessing) 0.729 (-0.089 [-0.106, -0.072]), 0.722 with the retrieval prefix; `Qwen3-VL-Embedding-2B` (Apache-2.0,
+  vLLM, images shrunk to 768 px, 2,048 dimensions) 0.740 (-0.078 [-0.095, -0.061]), 0.739 with a retrieval instruction.
+  Neither closes the German gap by itself (English minus German: jina 0.045, Qwen 0.060, SigLIP 2 0.053; with the
+  translation SigLIP 2 is down to 0.013), and both are worse in English too. The 8B Qwen model was not tried (it does not
+  fit next to the other models on a 16 GB card), nor were other preprocessing settings, so a better result is
+  possible, but not likely by the size of this gap. Marian is the translator in use (<<translation>>).
+* *Query expansion by the language model* ("ein Musikinstrument" to "a musical instrument such as a guitar, violin,
+  …"): replacing the query -0.044, mixing in 0.3 of it +0.003 (not significant). The 4B model often does not list
+  examples ("etwas für den Kopf" became "a headache").
+
+=== Feedback and similar images
+
+"More like this" and "less like this" move the query vector to `q + 0.2·mean(liked) - 0.1·mean(unliked)` (all unit
+vectors). The weights matter: an image vector is far from a text vector, and with equal weights it takes over the query
+(mAP 0.797 -> 0.741 on all queries). With one simulated click on the first correct hit of the top 10, English
+queries went from 0.824 to 0.858 [+0.020, +0.050] mAP with `0.2 / 0.1`; 0.3 alone already loses the gain and a weight
+of 0.3 for the unliked image destroys the ranking. A refined list applies only the relative cut-off, because its scores
+are on another scale. The simulation clicks an image that is correct by the label; real users will click less
+reliably.
+
+=== Other measurements
+
 * Only images with status `indexed` are returned, so a failed re-index does not leave an image findable through its old
   vector.
-* Scores are cosine similarities, whose scale belongs to the model. The defaults are tuned for SigLIP 2 Base; for
-  another model set both to `0` and measure first. The labelled set is small, so treat the exact numbers as a guide.
 * int8-quantized ONNX models (`*_int8.onnx`) run 2.3x faster but changed the embeddings too much (mean cosine to the
-  fp32 vectors 0.78, mean average precision 0.98 -> 0.91), so fp32 stays.
+  fp32 vectors 0.78, mean average precision 0.98 -> 0.91), so fp32 (or fp16 on the GPU) stays.
 * A repeated query takes 2 ms instead of 63 ms thanks to the embedding cache; embedding the text dominates a search.
 
 == Qdrant
@@ -341,6 +599,13 @@ negatives). Scalar int8 quantization (recall 0.90) and
 binary quantization (0.51) lost recall on the same data and are not used. The client keeps up to 32 idle connections
 and asks only for IDs and scores. Existing collections keep their vector type. The test data are synthetic
 (combinations of real embeddings); measure with your own images before relying on the memory figure.
+
+Search uses the Query API (`POST /points/query`) with a payload filter on the indexed `model` field. "Similar images"
+is a `recommend` query (strategy `average_vector`) from the stored vector of one image; the points of the examples are
+left out of the result. "More / less like this" reads the stored vectors of the chosen images (`POST /points` with
+`with_vector`) and mixes them into the query vector in the service, because the recommend strategies cannot weight a
+text vector against image vectors (see <<Search quality>>). The in-memory fake of the tests and the real Qdrant 1.20.2
+run the same test for both calls.
 
 == Sidecar
 
@@ -367,6 +632,52 @@ Vectors of different models are not comparable. Every Qdrant point carries its `
 the sidecar later reports a different model, search returns 503 `model_changed` and the worker writes nothing. Start
 the new sidecar, restart `serve` and `worker`, then `POST /api/v1/admin/reindex?scope=all`. If the vector size
 changes, use a new `QDRANT_COLLECTION`.
+
+[[gpu]]
+== GPU
+
+The `embedder-gpu` service (Compose profile `gpu`) runs the same sidecar with ONNX Runtime's CUDA provider. It needs
+an NVIDIA driver that supports CUDA 13 (the `onnxruntime-gpu` 1.32 wheel), and the NVIDIA container runtime
+(Docker Desktop with WSL2 GPU support works). It publishes gRPC on `127.0.0.1:8084`; the CPU sidecar is on `8083`.
+
+[source,bash]
+----
+docker compose -f deploy/compose.yaml --env-file deploy/.env --profile gpu up -d --build embedder-gpu
+# let api and worker use it: EMBEDDER_ADDR=embedder-gpu:8082 in deploy/.env, then `up -d api worker`
+go run ./scripts/bench -addr 127.0.0.1:8084 -images DIR   # same with :8083 for the CPU
+----
+
+Measured with `scripts/bench` on one machine (20 CPU threads, RTX 5070 Ti, driver 621.01, SigLIP 2 Base fp32,
+224 px) with 73 photos of about 1920 px and 740 KB; JPEG decoding and resizing run on the CPU in both cases and are
+included:
+
+[cols="3,2,2,2"]
+|===
+| | CPU | GPU | Factor
+
+| images/s, 8 per request, 1 request at a time | 14.0 | 136 | 9.7×
+| images/s, 8 per request, 4 requests at a time | 15.3 | 240 | 15.7×
+| single query text, median | 33 ms | 9.8 ms | 3.4×
+| indexing 929 uploaded photos (upload to last result, whole stack) | 65 s | – | –
+| re-indexing 1005 photos (whole stack) | – | 4.3 s | –
+|===
+
+The same, with SigLIP 2 So400m 384 px (<<models>>) instead of Base; the CPU numbers are 16 photos in a single run:
+
+[cols="3,2,2,2"]
+|===
+| | CPU, fp32 / fp16 | GPU, fp16 | Factor (fp32 CPU)
+
+| images/s, 8 per request, 1 request at a time | 1.0 / 0.8 | 39 | 39×
+| images/s, 8 per request, 4 requests at a time | – | 52 | –
+| single query text, median | 122 ms / 183 ms | 12.5 ms | 9.8×
+| re-indexing 1007 photos (whole stack) | – | 19 s (52 photos/s) | –
+|===
+
+The vectors of both agree to a cosine of at least 0.999998 on 32 images and 1.0 on 12 texts, and the best photo for
+12 queries was the same. The GPU rate stops growing at about 240 images/s with more concurrent requests; where the
+limit lies (JPEG decoding on the CPU, the gRPC layer, the GPU) was not measured. One run per setting on a shared
+desktop GPU; treat the factors as a guide.
 
 == Verified, and not
 
@@ -396,22 +707,26 @@ Run locally without Docker:
 * The converted SigLIP v1 model (`scripts/convert-siglip.py`): the tokenizer gives identical ids to SentencePiece plus
   Hugging Face's text canonicalization on 16 test strings; zero-shot matching of 6 sample photos against English and
   German captions picks the right caption every time.
+* The stack in Docker (Traefik, MinIO, Postgres 19, RabbitMQ, Qdrant 1.20.2, CPU and GPU sidecar) with SigLIP 2
+  So400m on an RTX 5070 Ti: 1,007 photos indexed, search, similar images and feedback through the API, and the new
+  frontend in Chromium at a phone and a desktop size (login, search, lightbox, similar images, library). The Go tests
+  with `-race` include `Recommend` and `Vectors` against that Qdrant and against the fake; golangci-lint reports 0.
 
 The two-replica and Playwright tests above were run before the most recent lint refactoring; afterwards the test
 suites, a CLI smoke test (`user create`, `import`) and the recordings were repeated.
 
 Not verified:
 
-* Traefik: the Compose file and its Traefik config were only checked with `docker compose config`. No container was
-  started, so the routing, the proxy healthcheck and the trusted-proxy setup are untested.
-* Docker builds, `docker compose up`, the `arigaio/atlas` image, Kubernetes.
-* Numeric parity of the sidecar's embeddings with the Python reference (Hugging Face `transformers`), the effect of
-  the sidecar's own image resize, the GPU path, and ranking quality on a larger image set.
+* Traefik: routing and the proxy healthcheck work (login, upload and search went through it), but the
+  trusted-proxy handling with several different client addresses was not exercised.
+* Kubernetes.
+* Numeric parity of the sidecar's embeddings with the Python reference (Hugging Face `transformers`) and the effect of
+  the sidecar's own image resize. The models were compared on 1,002 photos with noisy labels and on a small clean set
+  (<<Search quality>>), not on a large benchmark, and cut-offs and weights were tuned on the same photos.
+* The new frontend on real phones (iOS Safari, the camera picker), drag and drop and pasting in a real browser, and
+  screen readers.
 * The converted SigLIP v1 graphs against the JAX reference (checked by task results, not by comparing tensors).
-* A local Qdrant container (the Compose service); the pinned image `qdrant/qdrant:v1.20.2` has the same version as
-  the cluster that was tested.
-* Postgres 19 in Docker: it was run as the official image's binaries (Alpine and Debian builds) directly, not as a
-  container; an existing Postgres 17 volume cannot be reused.
+* An existing Postgres 17 volume cannot be reused with the Postgres 19 image.
 * HTTPS (secure cookie, HSTS), throughput and load behaviour, Firefox/Safari.
 
 == Known limits

@@ -1,0 +1,146 @@
+package service_test
+
+import (
+	"context"
+	"errors"
+	"math"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
+	"github.com/perryprojects/qdrant-prototype/internal/service"
+)
+
+func indexed(m *mem, id uuid.UUID) {
+	m.rows[id] = domain.Image{
+		ID:       id,
+		S3Key:    "images/" + id.String(),
+		Filename: id.String() + ".jpg",
+		Status:   domain.StatusIndexed,
+	}
+}
+
+func near(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-4 }
+
+func TestRefineMovesTheQueryTowardsLikedAndAwayFromUnlikedImages(t *testing.T) {
+	t.Parallel()
+	m := newMem() // the query vector of the fake embedder is (1, 0)
+	liked, unliked := uuid.New(), uuid.New()
+	m.stored = map[string][]float32{
+		liked.String():   {0, 5},
+		unliked.String(): {3, 0},
+	} // not unit length: they are normalised
+	indexed(m, liked)
+
+	res, err := searchService(m).Refine(context.Background(), "hund", 5, service.Refinement{
+		Like: []uuid.UUID{liked}, Unlike: []uuid.UUID{unliked},
+	})
+	if err != nil || res.Query != "hund" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	// (1, 0) + 0.2*(0, 1) - 0.1*(1, 0)
+	if len(m.lastQuery) != 2 || !near(m.lastQuery[0], 0.9) || !near(m.lastQuery[1], 0.2) {
+		t.Fatalf("query vector %v", m.lastQuery)
+	}
+}
+
+func TestRefineIgnoresImagesThatAreNotInTheIndex(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	res, err := searchService(
+		m,
+	).Refine(context.Background(), "hund", 5, service.Refinement{Like: []uuid.UUID{uuid.New()}})
+	if err != nil || len(res.Hits) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if len(m.lastQuery) != 2 || m.lastQuery[0] != 1 || m.lastQuery[1] != 0 {
+		t.Fatalf("an unknown image must leave the query alone, got %v", m.lastQuery)
+	}
+}
+
+func TestRefinedSearchUsesOnlyTheRelativeCutoff(t *testing.T) {
+	t.Parallel()
+	a, b, liked := uuid.New(), uuid.New(), uuid.New()
+	build := func() *mem {
+		m := newMem()
+		for _, id := range []uuid.UUID{a, b} {
+			indexed(m, id)
+		}
+		m.hits = []qdrant.Hit{hit(a, 0.05), hit(b, 0.045)} // below the minimum score of 0.07
+		m.stored = map[string][]float32{liked.String(): {0, 1}}
+		return m
+	}
+	opts := []service.SearchOption{service.WithMinScore(0.07), service.WithRelativeScore(0.5)}
+	plain, err := searchService(build(), opts...).Search(context.Background(), "hund", 5)
+	if err != nil || len(plain.Hits) != 0 {
+		t.Fatalf("a plain search applies the minimum score: %+v %v", plain, err)
+	}
+	refined, err := searchService(build(), opts...).Refine(context.Background(), "hund", 5,
+		service.Refinement{Like: []uuid.UUID{liked}})
+	if err != nil || len(refined.Hits) != 2 {
+		t.Fatalf("a refined search must not apply it: %+v %v", refined, err)
+	}
+}
+
+func TestRefineRejectsTooMuchFeedback(t *testing.T) {
+	t.Parallel()
+	var many []uuid.UUID
+	for range service.MaxFeedback + 1 {
+		many = append(many, uuid.New())
+	}
+	for name, ref := range map[string]service.Refinement{"like": {Like: many}, "unlike": {Unlike: many}} {
+		_, err := searchService(newMem()).Refine(context.Background(), "hund", 5, ref)
+		var de *domain.Error
+		if !errors.As(err, &de) || de.Kind != domain.KindInvalid {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestSimilarRecommendsFromTheStoredVectorWithoutACutoff(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	self, other := uuid.New(), uuid.New()
+	indexed(m, self)
+	indexed(m, other)
+	m.hits = []qdrant.Hit{hit(other, 0.01)} // far below any cut-off
+
+	res, err := searchService(
+		m,
+		service.WithMinScore(0.5),
+		service.WithRelativeScore(0.9),
+	).Similar(context.Background(), self, 7)
+	if err != nil || len(res.Hits) != 1 || res.Hits[0].ID != other || res.Query != self.String() {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if len(m.recommended) != 1 || m.recommended[0] != self.String() || m.lastLimit != 7 || m.lastModel != "m1" {
+		t.Fatalf("recommend called with %v limit=%d model=%q", m.recommended, m.lastLimit, m.lastModel)
+	}
+}
+
+func TestSimilarNeedsAnIndexedImageAndAValidLimit(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	pending := uuid.New()
+	m.rows[pending] = domain.Image{ID: pending, Status: domain.StatusPending}
+	s := searchService(m)
+	for name, id := range map[string]uuid.UUID{"unknown": uuid.New(), "not indexed": pending} {
+		_, err := s.Similar(context.Background(), id, 5)
+		var de *domain.Error
+		if !errors.As(err, &de) || de.Kind != domain.KindNotFound {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if len(m.recommended) != 0 {
+		t.Fatalf("the vector store must not be asked: %v", m.recommended)
+	}
+	for _, limit := range []int{0, service.MaxHits + 1} {
+		_, err := s.Similar(context.Background(), pending, limit)
+		var de *domain.Error
+		if !errors.As(err, &de) || de.Kind != domain.KindInvalid {
+			t.Errorf("limit %d: %v", limit, err)
+		}
+	}
+}

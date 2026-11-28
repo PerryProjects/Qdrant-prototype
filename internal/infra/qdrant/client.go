@@ -232,15 +232,24 @@ func (c *Client) UpsertBatch(ctx context.Context, points []Point) error {
 	return c.do(ctx, http.MethodPut, c.path("/points?wait=true"), map[string]any{"points": pts}, nil)
 }
 
-// Search returns the nearest points, restricted to vectors produced by `model`.
-func (c *Client) Search(ctx context.Context, vector []float32, limit int, model string) ([]Hit, error) {
+// modelFilter restricts a query to vectors produced by `model` and leaves out the points `exclude`.
+func modelFilter(model string, exclude ...string) map[string]any {
+	f := map[string]any{
+		"must": []map[string]any{{"key": payloadModel, "match": map[string]any{"value": model}}},
+	}
+	if len(exclude) > 0 {
+		f["must_not"] = []map[string]any{{"has_id": exclude}}
+	}
+	return f
+}
+
+// query runs one Query API request and returns the hits (IDs and scores only).
+func (c *Client) query(ctx context.Context, query any, limit int, filter map[string]any) ([]Hit, error) {
 	req := map[string]any{
-		"query":        vector,
+		"query":        query,
 		"limit":        limit,
 		"with_payload": false, // the ID is all we need
-		"filter": map[string]any{
-			"must": []map[string]any{{"key": payloadModel, "match": map[string]any{"value": model}}},
-		},
+		"filter":       filter,
 	}
 	var resp struct {
 		Result struct {
@@ -251,4 +260,35 @@ func (c *Client) Search(ctx context.Context, vector []float32, limit int, model 
 		return nil, err
 	}
 	return resp.Result.Points, nil
+}
+
+// Search returns the nearest points, restricted to vectors produced by `model`.
+func (c *Client) Search(ctx context.Context, vector []float32, limit int, model string) ([]Hit, error) {
+	return c.query(ctx, vector, limit, modelFilter(model))
+}
+
+// Recommend returns the points nearest to the stored vectors of the `positive` points (Qdrant's recommend query,
+// strategy average_vector), restricted to `model` and without the examples themselves.
+func (c *Client) Recommend(ctx context.Context, positive []string, limit int, model string) ([]Hit, error) {
+	q := map[string]any{"recommend": map[string]any{"positive": positive, "strategy": "average_vector"}}
+	return c.query(ctx, q, limit, modelFilter(model, positive...))
+}
+
+// Vectors returns the stored vectors of the given points. Unknown IDs are missing from the result.
+func (c *Client) Vectors(ctx context.Context, ids []string) (map[string][]float32, error) {
+	req := map[string]any{"ids": ids, "with_vector": true, "with_payload": false}
+	var resp struct {
+		Result []struct {
+			ID     string    `json:"id"`
+			Vector []float32 `json:"vector"`
+		} `json:"result"`
+	}
+	if err := c.do(ctx, http.MethodPost, c.path("/points"), req, &resp); err != nil {
+		return nil, err
+	}
+	out := make(map[string][]float32, len(resp.Result))
+	for _, p := range resp.Result {
+		out[p.ID] = p.Vector
+	}
+	return out, nil
 }
