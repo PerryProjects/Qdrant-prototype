@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Downloads demo photos from the Wikimedia Commons API and writes a CREDITS.adoc next to them.
 
-    python3 scripts/demo/fetch-images.py OUTPUT_DIR [TOPICS.json]
+    [WIDTH=1920] python3 scripts/demo/fetch-images.py OUTPUT_DIR [TOPICS.json]
 
 TOPICS.json is a list of [file prefix, search text, count] and replaces the built-in demo topics.
+WIDTH is the width of the downloaded picture (default 800; Wikimedia serves thumbnails only in fixed steps such as
+960, 1280, 1920 or 3840, so use one of those); pictures whose original is narrower are skipped. Pictures that are
+already listed in OUTPUT_DIR/CREDITS.adoc are never fetched again, so new topics add new photos.
 
 Only files under Public Domain, CC0 or CC BY (any version, no ShareAlike) are used. Every picture is
 served by Wikimedia (960 px wide); shrink them before committing, e.g. `mogrify -resize "720x720>" -quality 82`. Because search order can change, review the result before committing it
@@ -11,6 +14,7 @@ served by Wikimedia (960 px wide); shrink them before committing, e.g. `mogrify 
 """
 import html
 import json
+import os
 import re
 import sys
 import time
@@ -41,6 +45,7 @@ TOPICS = [
 ]
 # file titles (as on Commons) to skip when a pick was reviewed and rejected
 SKIP = {"File:Two women in the back of a pickup truck on a rural road.jpg"}  # shows identifiable people
+WIDTH = int(os.environ.get("WIDTH", "800"))
 ALLOWED = re.compile(r"^(CC0|Public domain|PD[ -]|CC BY(?! ?-?SA)[ -]?\d)", re.I)
 # Public-domain hits are often artworks; the demo wants photographs.
 ARTWORK = re.compile(r"painting|drawing|etching|engraving|illustration|lithograph|woodcut|poster|still life|chronophoto", re.I)
@@ -61,7 +66,7 @@ def get(url):
 
 def search(text, cache, limit=40):
     """Commons search results; cached on disk so an interrupted run resumes without new API calls."""
-    key = cache / (re.sub(r"\W+", "_", text) + ".json")
+    key = cache / (re.sub(r"\W+", "_", text) + ("" if WIDTH == 800 else f"-{WIDTH}") + ".json")
     if key.exists():
         data = json.loads(key.read_text())
     else:
@@ -75,7 +80,7 @@ def _search(text, limit):
     params = {
         "action": "query", "format": "json", "generator": "search", "gsrnamespace": "6",
         "gsrsearch": f"{text} filetype:bitmap", "gsrlimit": str(limit),
-        "prop": "imageinfo", "iiprop": "url|mime|size|extmetadata", "iiurlwidth": "800",
+        "prop": "imageinfo", "iiprop": "url|mime|size|extmetadata", "iiurlwidth": str(WIDTH),
     }
     return json.loads(get(API + "?" + urllib.parse.urlencode(params)))
 
@@ -107,7 +112,7 @@ def main(out, topics=None):
     cache = out / ".cache"
     cache.mkdir(exist_ok=True)
     rows = read_credits(out / "CREDITS.adoc")
-    used = set()
+    used = {row[0].split("[")[0] for row in rows.values()}  # description URLs of pictures that are already there
     for prefix, text, count in topics or TOPICS:
         picked = 0
         for page in search(text, cache):
@@ -116,11 +121,12 @@ def main(out, topics=None):
             lic = plain(meta.get("LicenseShortName", {}).get("value"))
             title = page["title"]
             categories = plain(meta.get("Categories", {}).get("value"))
-            if (info.get("mime") != "image/jpeg" or info.get("width", 0) < 1000 or title in SKIP or title in used
+            if (info.get("mime") != "image/jpeg" or info.get("width", 0) < max(1000, WIDTH) or title in SKIP
+                    or info.get("descriptionurl", "") in used
                     or not ALLOWED.match(lic) or "thumburl" not in info or ARTWORK.search(categories + " " + title)):
                 continue
             picked += 1
-            used.add(title)
+            used.add(info.get("descriptionurl", ""))
             name = f"{prefix}-{picked}.jpg"
             if not (out / name).exists():
                 (out / name).write_bytes(get(info["thumburl"]))
