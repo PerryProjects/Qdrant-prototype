@@ -300,7 +300,7 @@ changes, use a new `QDRANT_COLLECTION`.
 
 Run locally without Docker:
 
-* 100+ Go tests with `-race`, including integration tests against Postgres 16, RabbitMQ and MinIO; golangci-lint
+* 100+ Go tests with `-race`, including integration tests against Postgres 19 (Alpine and Debian builds), RabbitMQ and MinIO; golangci-lint
   (0 findings), clippy and vue-tsc.
 * Atlas with the official community binary (v1.4.1, extracted from `arigaio/atlas:latest-community`): validate,
   apply, repeat apply, status, diff, and detection of an edited migration.

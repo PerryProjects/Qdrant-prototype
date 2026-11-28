@@ -5,7 +5,7 @@ vars:
   # Atlas needs a throw-away "dev" database to compute diffs. The default starts one in Docker; override
   # with any empty Postgres database: DEV_URL='postgres://u:p@host/atlas_dev?sslmode=disable&search_path=public' task db:diff -- add_x
   # (settings such as DEV_URL, ATLAS, SWAG, GOLANGCI, POSTGRES_URL and GEN_DSN are read from the environment)
-  DEV_URL: '{{.DEV_URL | default "docker://postgres/17/dev?search_path=public"}}'
+  DEV_URL: '{{.DEV_URL | default "docker://postgres/19/dev?search_path=public"}}'
   ATLAS: '{{.ATLAS | default "atlas"}}'
   SWAG: '{{.SWAG | default "swag"}}'
   # Built from source with the project's Go (see lint:go) on purpose: a golangci-lint built with an older Go

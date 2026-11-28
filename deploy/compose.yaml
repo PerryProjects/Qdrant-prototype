@@ -135,12 +135,15 @@ services:
     restart: unless-stopped
 
   postgres:
-    image: postgres:17-alpine
+    # Postgres 18+ images keep the data in /var/lib/postgresql/<major>/docker, so the volume is mounted at
+    # /var/lib/postgresql. A pgdata volume created by Postgres 17 cannot be reused: dump and restore it,
+    # or start over with `docker compose down -v` (deletes the data).
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: app
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: images
-    volumes: ["pgdata:/var/lib/postgresql/data"]
+    volumes: ["pgdata:/var/lib/postgresql"]
     ports: ["127.0.0.1:5432:5432"] # for `task db:diff`, `task db:apply` and `task gen:db` on the host
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U app -d images"]
