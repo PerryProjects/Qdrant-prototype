@@ -1,6 +1,6 @@
 // Package app is the composition root: it opens the backends a command needs and wires the
-// services together. Every component receives its dependencies explicitly (Deps structs and
-// functional options); there are no globals and no DI framework.
+// services together. Every component receives its collaborators in a Deps struct and its settings as its section of
+// config.Config (whose defaults are the only ones); there are no globals and no DI framework.
 package app
 
 import (
@@ -33,7 +33,7 @@ const (
 	maxRetryDelay       = 8 * time.Second
 )
 
-// Container holds the opened backends. Fields are nil unless the matching Option was given.
+// Container holds the opened backends. Fields are nil unless New was asked for them.
 type Container struct {
 	Config *config.Config
 	Log    *zap.SugaredLogger
@@ -41,66 +41,34 @@ type Container struct {
 	Store    *postgres.Store
 	Blobs    *s3.Store
 	Embedder *embedding.Client
-	// Translator translates search queries to English; nil unless translate.url is set (only with WithEmbedder).
+	// Translator translates search queries to English; nil unless translate.url is set (only with NeedEmbedder).
 	Translator service.QueryTranslator
 	Vectors    *qdrant.Client
 	Publisher  *rabbitmq.Publisher
 
-	// Model and Dim are what the embedding sidecar reported at startup (only with WithEmbedder).
+	// Model and Dim are what the embedding sidecar reported at startup (only with NeedEmbedder).
 	Model string
 	Dim   int
 
 	closers []func()
 }
 
-type plan struct {
-	postgres, blobs, embedder, publisher bool
-	waitTimeout                          time.Duration
-}
-
-// Option selects which backends New connects to.
-type Option func(*plan)
-
-// WithPostgres connects to Postgres. The schema is managed by Atlas (see db/), never by the application,
-// so any number of replicas can start without racing on migrations.
-func WithPostgres() Option { return func(p *plan) { p.postgres = true } }
-
-// WithBlobStore connects to S3 and makes sure the bucket exists.
-func WithBlobStore() Option { return func(p *plan) { p.blobs = true } }
-
-// WithEmbedder connects to the embedding sidecar, learns the model from it and makes sure the Qdrant
-// collection exists with matching parameters.
-func WithEmbedder() Option { return func(p *plan) { p.embedder = true } }
-
-// WithPublisher connects to RabbitMQ for publishing indexing jobs.
-func WithPublisher() Option { return func(p *plan) { p.publisher = true } }
-
-// WithWaitTimeout sets how long to wait for each backend to become ready (default 90s; the
-// embedding sidecar gets at least 5 minutes because loading the models can be slow).
-func WithWaitTimeout(d time.Duration) Option { return func(p *plan) { p.waitTimeout = d } }
-
-// New connects to the selected backends. Backends start in arbitrary order under docker compose, so
-// each is retried with backoff before giving up.
-func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts ...Option) (*Container, error) {
-	p := plan{waitTimeout: defaultWaitTimeout}
-	for _, o := range opts {
-		o(&p)
-	}
+// New connects to the backends in needs: NeedPostgres (the schema is managed by Atlas, see db/, never by the
+// application, so any number of replicas can start without racing on migrations), NeedS3 (also creates the
+// bucket), NeedEmbedder (the sidecar; learns the model from it and makes sure the Qdrant collection matches) and
+// NeedRabbitMQ (a publisher for indexing jobs). Backends start in arbitrary order under docker compose, so each is
+// retried with backoff before giving up: 90 seconds, the sidecar 5 minutes because loading the models can be slow.
+func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, needs config.Need) (*Container, error) {
 	c := &Container{Config: cfg, Log: log}
 	fail := func(err error) (*Container, error) {
 		c.Close()
 		return nil, err
 	}
 
-	if p.postgres {
-		err := retry(ctx, log, "postgres", p.waitTimeout, func(ctx context.Context) error {
+	if needs&config.NeedPostgres != 0 {
+		err := retry(ctx, log, "postgres", defaultWaitTimeout, func(ctx context.Context) error {
 			var err error
-			c.Store, err = postgres.Open(ctx, cfg.Postgres.URL, postgres.Deps{Log: log},
-				postgres.WithMaxOpenConns(cfg.Postgres.MaxOpenConns),
-				postgres.WithMaxIdleConns(cfg.Postgres.MaxIdleConns),
-				postgres.WithConnMaxLifetime(cfg.Postgres.ConnMaxLifetime),
-				postgres.WithSlowQueryThreshold(cfg.Postgres.SlowQueryThreshold),
-			)
+			c.Store, err = postgres.Open(ctx, cfg.Postgres, postgres.Deps{Log: log})
 			return err
 		})
 		if err != nil {
@@ -109,32 +77,23 @@ func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts .
 		c.closers = append(c.closers, func() { _ = c.Store.Close() })
 	}
 
-	if p.blobs {
-		pubEndpoint, pubSSL := cfg.PublicS3Endpoint()
+	if needs&config.NeedS3 != 0 {
 		var err error
-		c.Blobs, err = s3.New(
-			cfg.S3.Endpoint,
-			cfg.S3.Bucket,
-			s3.Credentials{AccessKey: cfg.S3.AccessKey, SecretKey: cfg.S3.SecretKey},
-			s3.WithRegion(cfg.S3.Region),
-			s3.WithSSL(cfg.S3.UseSSL),
-			s3.WithPublicEndpoint(pubEndpoint, pubSSL),
-		)
-		if err != nil {
+		if c.Blobs, err = s3.New(cfg.S3); err != nil {
 			return fail(err)
 		}
-		if err = retry(ctx, log, "s3", p.waitTimeout, c.Blobs.EnsureBucket); err != nil {
+		if err = retry(ctx, log, "s3", defaultWaitTimeout, c.Blobs.EnsureBucket); err != nil {
 			return fail(err)
 		}
 	}
 
-	if p.embedder {
+	if needs&config.NeedEmbedder != 0 {
 		var err error
 		if c.Embedder, err = embedding.New(cfg.Embedder.Addr); err != nil {
 			return fail(err)
 		}
 		c.closers = append(c.closers, func() { _ = c.Embedder.Close() })
-		err = retry(ctx, log, "embedder", max(p.waitTimeout, embedderWaitTimeout), func(ctx context.Context) error {
+		err = retry(ctx, log, "embedder", embedderWaitTimeout, func(ctx context.Context) error {
 			info, infoErr := c.Embedder.Info(ctx)
 			c.Model, c.Dim = info.Model, info.Dim
 			return infoErr
@@ -143,12 +102,12 @@ func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts .
 			return fail(err)
 		}
 		c.Translator = newTranslator(cfg.Translate, log)
-		c.Vectors = qdrant.New(cfg.Qdrant.URL, cfg.Qdrant.Collection, qdrant.WithAPIKey(cfg.Qdrant.APIKey))
+		c.Vectors = qdrant.New(cfg.Qdrant)
 		if err = retry(
 			ctx,
 			log,
 			"qdrant",
-			p.waitTimeout,
+			defaultWaitTimeout,
 			func(ctx context.Context) error { return c.Vectors.EnsureCollection(ctx, c.Dim) },
 		); err != nil {
 			return fail(err)
@@ -156,8 +115,8 @@ func New(ctx context.Context, cfg *config.Config, log *zap.SugaredLogger, opts .
 		log.Infow("embedding backend ready", "model", c.Model, "dim", c.Dim, "collection", cfg.Qdrant.Collection)
 	}
 
-	if p.publisher {
-		err := retry(ctx, log, "rabbitmq", p.waitTimeout, func(context.Context) error {
+	if needs&config.NeedRabbitMQ != 0 {
+		err := retry(ctx, log, "rabbitmq", defaultWaitTimeout, func(context.Context) error {
 			var err error
 			c.Publisher, err = rabbitmq.NewPublisher(cfg.RabbitMQ.URL, rabbitmq.Deps{Log: log})
 			return err
@@ -207,17 +166,9 @@ func retry(
 
 // ---- service graph ----
 
-func (c *Container) issuer() (*auth.Issuer, error) {
-	a := c.Config.Auth
-	return auth.NewIssuer(
-		[]byte(a.JWTSecret),
-		auth.WithIssuer(a.Issuer),
-		auth.WithAudience(a.Audience),
-		auth.WithAccessTTL(a.AccessTTL),
-	)
-}
+func (c *Container) issuer() (*auth.Issuer, error) { return auth.NewIssuer(c.Config.Auth, nil) }
 
-// Auth builds the authentication service (needs WithPostgres).
+// Auth builds the authentication service (needs NeedPostgres).
 func (c *Container) Auth() (*auth.Service, error) {
 	issuer, err := c.issuer()
 	if err != nil {
@@ -225,7 +176,7 @@ func (c *Container) Auth() (*auth.Service, error) {
 	}
 	return auth.NewService(auth.Deps{
 		Users: c.Store.Users(), Tokens: c.Store.RefreshTokens(), Hasher: auth.NewArgon2id(), Issuer: issuer, Log: c.Log,
-	}, auth.WithRefreshTTL(c.Config.Auth.RefreshTTL))
+	}, c.Config.Auth.RefreshTTL)
 }
 
 // newTranslator creates the query translator, or returns nil (no translation) when translate.url is empty.
@@ -237,36 +188,31 @@ func newTranslator(cfg config.Translate, log *zap.SugaredLogger) service.QueryTr
 	return translate.New(cfg.URL, cfg.Timeout)
 }
 
-// Images builds the image use cases (needs WithPostgres, WithBlobStore, WithPublisher).
+// Images builds the image use cases (needs NeedPostgres, NeedS3, NeedRabbitMQ).
 func (c *Container) Images() *service.Images {
 	return service.NewImages(service.ImageDeps{Repo: c.Store.Images(), Blobs: c.Blobs, Queue: c.Publisher, Log: c.Log},
-		service.WithPresignTTL(c.Config.S3.PresignTTL), service.WithMaxUpload(c.Config.HTTP.MaxUploadBytes))
+		c.Config.S3.PresignTTL, c.Config.HTTP.MaxUploadBytes)
 }
 
-// Search builds the search use case (needs WithPostgres, WithBlobStore, WithEmbedder).
+// Search builds the search use case (needs NeedPostgres, NeedS3, NeedEmbedder).
 func (c *Container) Search() *service.Search {
 	return service.NewSearch(service.SearchDeps{
 		Embedder: c.Embedder, Vectors: c.Vectors, Images: c.Store.Images(), Blobs: c.Blobs, Log: c.Log, Model: c.Model,
 		Translator: c.Translator,
-	},
-		service.WithSearchPresignTTL(c.Config.S3.PresignTTL),
-		service.WithMinScore(float32(c.Config.Search.MinScore)),
-		service.WithRelativeScore(float32(c.Config.Search.RelativeScore)),
-		service.WithQueryCache(c.Config.Search.CacheSize),
-	)
+	}, c.Config.Search, c.Config.S3.PresignTTL)
 }
 
-// Admin builds the operator use cases (needs WithPostgres, WithPublisher).
+// Admin builds the operator use cases (needs NeedPostgres, NeedRabbitMQ).
 func (c *Container) Admin() *service.Admin {
 	return &service.Admin{Repo: c.Store.Images(), Queue: c.Publisher}
 }
 
-// Indexer builds the batch indexer for the worker (needs WithPostgres, WithBlobStore, WithEmbedder).
+// Indexer builds the batch indexer for the worker (needs NeedPostgres, NeedS3, NeedEmbedder).
 func (c *Container) Indexer() *worker.Indexer {
 	return worker.New(
 		worker.Deps{Repo: c.Store.Images(), Blobs: c.Blobs, Embedder: c.Embedder, Vectors: c.Vectors, Log: c.Log},
 		c.Model,
-		worker.WithMaxAttempts(c.Config.Worker.MaxAttempts),
+		c.Config.Worker.MaxAttempts,
 	)
 }
 
@@ -281,30 +227,15 @@ func (c *Container) RESTServer(frontend fs.FS) (*rest.Server, error) {
 		return nil, err
 	}
 	cfg := c.Config
-	opts := []rest.Option{
-		rest.WithMaxUpload(cfg.HTTP.MaxUploadBytes),
-		rest.WithSecureCookies(cfg.Auth.CookieSecure),
-		rest.WithLoginRateLimit(cfg.Auth.LoginRatePerMin),
-		rest.WithTrustedProxies(cfg.HTTP.TrustedProxies...),
-		rest.WithTimeouts(
-			cfg.HTTP.ReadHeaderTimeout,
-			cfg.HTTP.ReadTimeout,
-			cfg.HTTP.WriteTimeout,
-			cfg.HTTP.IdleTimeout,
-		),
-		rest.WithShutdownDelay(cfg.HTTP.ShutdownDelay),
-		rest.WithShutdownTimeout(cfg.HTTP.ShutdownTimeout),
-		rest.WithImageOrigins(c.imageOrigin()),
-	}
 	return rest.New(rest.Deps{
 		Log: c.Log, Auth: authSvc, Tokens: issuer, Images: c.Images(), Search: c.Search(), Admin: c.Admin(),
 		Limiter: c.Store.RateLimits(), Ready: c.Store.Ping, Frontend: frontend,
-	}, opts...)
+	}, cfg.HTTP, cfg.Auth, c.imageOrigin())
 }
 
 // imageOrigin is the origin of the presigned image URLs, for the Content-Security-Policy.
 func (c *Container) imageOrigin() string {
-	endpoint, ssl := c.Config.PublicS3Endpoint()
+	endpoint, ssl := c.Config.S3.Public()
 	scheme := "http"
 	if ssl {
 		scheme = "https"

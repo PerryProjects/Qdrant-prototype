@@ -9,32 +9,18 @@ import (
 	"github.com/spf13/viper"
 )
 
-type loadOptions struct{ file string }
-
-// LoadOption configures Load.
-type LoadOption func(*loadOptions)
-
-// WithFile reads an additional config file (yaml, json or toml, by extension). An explicitly
-// requested file that does not exist is an error.
-func WithFile(path string) LoadOption { return func(o *loadOptions) { o.file = path } }
-
-// Load builds the configuration. It does not validate; call Validate with the needs of the command.
-func Load(opts ...LoadOption) (*Config, error) {
-	var o loadOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
-	v := viper.New()
-	for k, val := range defaults() {
-		v.SetDefault(k, val)
-	}
+// Load builds the configuration from the defaults, the environment and, unless file is empty, a config file (yaml,
+// json or toml, by extension; a file that does not exist is an error). It does not validate; call Validate with the
+// needs of the command.
+func Load(file string) (*Config, error) {
+	v := withDefaults()
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 
-	if o.file != "" {
-		v.SetConfigFile(o.file)
+	if file != "" {
+		v.SetConfigFile(file)
 		if err := v.ReadInConfig(); err != nil {
-			return nil, fmt.Errorf("config: reading %s: %w", o.file, err)
+			return nil, fmt.Errorf("config: reading %s: %w", file, err)
 		}
 	}
 	var c Config
@@ -46,6 +32,25 @@ func Load(opts ...LoadOption) (*Config, error) {
 		return nil, errors.New("config: log.level must not be empty")
 	}
 	return &c, nil
+}
+
+// Default returns the built-in defaults alone, without environment or file: the starting point for tests and
+// tools that build components directly.
+func Default() *Config {
+	var c Config
+	if err := withDefaults().UnmarshalExact(&c); err != nil {
+		panic(err) // the defaults are a constant of this package; a test catches a mismatch
+	}
+	c.HTTP.TrustedProxies = cleanList(c.HTTP.TrustedProxies)
+	return &c
+}
+
+func withDefaults() *viper.Viper {
+	v := viper.New()
+	for k, val := range defaults() {
+		v.SetDefault(k, val)
+	}
+	return v
 }
 
 func cleanList(in []string) []string {

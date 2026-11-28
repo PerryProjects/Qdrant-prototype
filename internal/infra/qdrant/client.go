@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 )
 
@@ -43,12 +44,6 @@ type Client struct {
 	http       *http.Client
 }
 
-// Option configures New.
-type Option func(*Client)
-
-// WithAPIKey sends the key in the `api-key` header (Qdrant Cloud / secured deployments).
-func WithAPIKey(key string) Option { return func(c *Client) { c.apiKey = key } }
-
 // transport keeps idle connections for concurrent callers. The default transport keeps only two idle
 // connections per host, so a burst of searches over HTTP/1.1 (and every TLS handshake to Qdrant Cloud with
 // it) would open new connections again and again.
@@ -64,17 +59,15 @@ func transport() *http.Transport {
 	}
 }
 
-// New creates a client for the collection at baseURL (e.g. http://localhost:6333).
-func New(baseURL, collection string, opts ...Option) *Client {
-	c := &Client{
-		base:       strings.TrimRight(baseURL, "/"),
-		collection: collection,
+// New creates a client for cfg.Collection at cfg.URL (e.g. http://localhost:6333). A non-empty cfg.APIKey is sent
+// in the `api-key` header (Qdrant Cloud, secured deployments).
+func New(cfg config.Qdrant) *Client {
+	return &Client{
+		base:       strings.TrimRight(cfg.URL, "/"),
+		collection: cfg.Collection,
+		apiKey:     cfg.APIKey,
 		http:       &http.Client{Timeout: requestTimeout, Transport: transport()},
 	}
-	for _, o := range opts {
-		o(c)
-	}
-	return c
 }
 
 type apiError struct {

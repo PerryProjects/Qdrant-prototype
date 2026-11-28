@@ -12,6 +12,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/outage"
 )
@@ -22,65 +23,34 @@ var ErrNotFound = domain.ClassError("s3: object not found", domain.ErrPermanent)
 // ErrUnavailable marks a store that cannot take the request right now (unreachable, overloaded, 5xx).
 var ErrUnavailable = domain.ClassError("s3: unavailable", domain.ErrBackendDown)
 
-// Credentials are static access keys.
-type Credentials struct {
-	AccessKey string
-	SecretKey string
-}
-
-type config struct {
-	region         string
-	useSSL         bool
-	publicEndpoint string
-	publicSSL      bool
-}
-
-// Option configures New.
-type Option func(*config)
-
-// WithRegion sets the signing region (default us-east-1). A fixed region avoids a network lookup
-// when presigning.
-func WithRegion(r string) Option { return func(c *config) { c.region = r } }
-
-// WithSSL makes the data connection use TLS.
-func WithSSL(on bool) Option { return func(c *config) { c.useSSL = on } }
-
-// WithPublicEndpoint sets the host that appears in presigned URLs: the one browsers can reach, which
-// differs from the internal endpoint when the store sits behind a proxy or inside a container network.
-func WithPublicEndpoint(endpoint string, useSSL bool) Option {
-	return func(c *config) { c.publicEndpoint, c.publicSSL = endpoint, useSSL }
-}
-
 type Store struct {
 	internal *minio.Client // used for data transfer
 	public   *minio.Client // used only to sign URLs for the client's network view
 	bucket   string
 }
 
-// New connects to the S3-compatible store at endpoint (host:port).
-func New(endpoint, bucket string, creds Credentials, opts ...Option) (*Store, error) {
-	cfg := config{region: "us-east-1"}
-	for _, o := range opts {
-		o(&cfg)
-	}
+// New connects to the S3-compatible store at cfg.Endpoint (host:port). Presigned URLs name cfg.Public(): the host
+// browsers can reach, which differs from the internal endpoint when the store sits behind a proxy or inside a
+// container network. A fixed cfg.Region avoids a network lookup when presigning.
+func New(cfg config.S3) (*Store, error) {
 	mk := func(endpoint string, ssl bool) (*minio.Client, error) {
 		return minio.New(endpoint, &minio.Options{
-			Creds:  credentials.NewStaticV4(creds.AccessKey, creds.SecretKey, ""),
+			Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
 			Secure: ssl,
-			Region: cfg.region,
+			Region: cfg.Region,
 		})
 	}
-	in, err := mk(endpoint, cfg.useSSL)
+	in, err := mk(cfg.Endpoint, cfg.UseSSL)
 	if err != nil {
 		return nil, fmt.Errorf("s3: %w", err)
 	}
 	pub := in
-	if cfg.publicEndpoint != "" && (cfg.publicEndpoint != endpoint || cfg.publicSSL != cfg.useSSL) {
-		if pub, err = mk(cfg.publicEndpoint, cfg.publicSSL); err != nil {
+	if endpoint, ssl := cfg.Public(); endpoint != cfg.Endpoint || ssl != cfg.UseSSL {
+		if pub, err = mk(endpoint, ssl); err != nil {
 			return nil, fmt.Errorf("s3: %w", err)
 		}
 	}
-	return &Store{internal: in, public: pub, bucket: bucket}, nil
+	return &Store{internal: in, public: pub, bucket: cfg.Bucket}, nil
 }
 
 // EnsureBucket creates the bucket if it does not exist yet.

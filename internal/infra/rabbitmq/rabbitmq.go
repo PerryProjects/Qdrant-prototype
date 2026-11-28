@@ -20,6 +20,7 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 	"go.uber.org/zap"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 )
 
@@ -30,12 +31,8 @@ const (
 
 	attemptHeader = "x-attempt"
 
-	defaultBatchSize   = 8
-	defaultBatchWait   = 100 * time.Millisecond
-	defaultConcurrency = 2
-	defaultRetryDelay  = 30 * time.Second
-	finishTimeout      = 30 * time.Second // acknowledging a processed batch must survive shutdown
-	handleTimeout      = 5 * time.Minute  // upper bound for one batch, so a hung dependency cannot block a worker
+	finishTimeout = 30 * time.Second // acknowledging a processed batch must survive shutdown
+	handleTimeout = 5 * time.Minute  // upper bound for one batch, so a hung dependency cannot block a worker
 )
 
 // wireJob is the message body of a domain.IndexJob.
@@ -59,31 +56,6 @@ func (d Deps) logger() *zap.SugaredLogger {
 		return zap.NewNop().Sugar()
 	}
 	return d.Log
-}
-
-type consumeConfig struct {
-	batchSize   int
-	batchWait   time.Duration
-	concurrency int
-	retryDelay  time.Duration
-}
-
-// ConsumeOption configures Consume.
-type ConsumeOption func(*consumeConfig)
-
-// WithBatchSize sets the maximum number of jobs handed to the handler at once (default 8).
-func WithBatchSize(n int) ConsumeOption { return func(c *consumeConfig) { c.batchSize = n } }
-
-// WithBatchWait sets how long to wait for more jobs after the first one arrived (default 100ms).
-// Under load, batches fill up immediately and never wait.
-func WithBatchWait(d time.Duration) ConsumeOption { return func(c *consumeConfig) { c.batchWait = d } }
-
-// WithConcurrency sets the number of batches processed in parallel (default 2).
-func WithConcurrency(n int) ConsumeOption { return func(c *consumeConfig) { c.concurrency = n } }
-
-// WithRetryDelay sets the delay before a job with outcome Retry is redelivered (default 30s).
-func WithRetryDelay(d time.Duration) ConsumeOption {
-	return func(c *consumeConfig) { c.retryDelay = d }
 }
 
 // declare creates the topology. Declarations are idempotent as long as arguments are identical,
@@ -218,15 +190,12 @@ func (p *Publisher) publishOnce(
 // it returns an error; the caller is expected to exit and be restarted by its supervisor). Messages
 // are acknowledged individually according to the outcome the handler reports for them. Unacknowledged
 // messages (e.g. on shutdown or a crash) are redelivered by the broker.
-func Consume(ctx context.Context, url string, deps Deps, handle BatchHandler, opts ...ConsumeOption) error {
-	cfg := consumeConfig{
-		batchSize: defaultBatchSize, batchWait: defaultBatchWait,
-		concurrency: defaultConcurrency, retryDelay: defaultRetryDelay,
-	}
-	for _, o := range opts {
-		o(&cfg)
-	}
-	if cfg.batchSize < 1 || cfg.concurrency < 1 {
+//
+// cfg.BatchSize jobs at most go to the handler at once, after waiting up to cfg.BatchWait for more (under load
+// batches fill up at once and never wait); cfg.Concurrency batches run in parallel; a job with outcome JobRetry
+// is redelivered after cfg.RetryDelay.
+func Consume(ctx context.Context, url string, deps Deps, handle BatchHandler, cfg config.Worker) error {
+	if cfg.BatchSize < 1 || cfg.Concurrency < 1 {
 		return errors.New("rabbitmq: batch size and concurrency must be >= 1")
 	}
 	log := deps.logger()
@@ -242,7 +211,7 @@ func Consume(ctx context.Context, url string, deps Deps, handle BatchHandler, op
 	if err = declare(ch); err != nil {
 		return fmt.Errorf("rabbitmq: declare: %w", err)
 	}
-	if err = ch.Qos(cfg.batchSize*cfg.concurrency, 0, false); err != nil {
+	if err = ch.Qos(cfg.BatchSize*cfg.Concurrency, 0, false); err != nil {
 		return err
 	}
 	// Retry/dead publishing uses its own confirmed publisher so a handler never blocks the consumer channel.
@@ -260,7 +229,7 @@ func Consume(ctx context.Context, url string, deps Deps, handle BatchHandler, op
 
 	var wg sync.WaitGroup
 	defer wg.Wait() // in-flight batches finish before the connection is closed
-	sem := make(chan struct{}, cfg.concurrency)
+	sem := make(chan struct{}, cfg.Concurrency)
 	for {
 		// A fresh variable per iteration: the goroutine below keeps using this batch.
 		batch, collectErr := collect(ctx, deliveries, closed, cfg)
@@ -274,19 +243,19 @@ func Consume(ctx context.Context, url string, deps Deps, handle BatchHandler, op
 		}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			processBatch(ctx, pub, log, batch, handle, cfg.retryDelay)
+			processBatch(ctx, pub, log, batch, handle, cfg.RetryDelay)
 		})
 	}
 }
 
-// collect blocks for the first delivery, then waits up to cfg.batchWait for more until the batch is
+// collect blocks for the first delivery, then waits up to cfg.BatchWait for more until the batch is
 // full. It returns (nil, nil) when ctx is cancelled; the collected, unacknowledged messages are then
 // redelivered by the broker.
 func collect(
 	ctx context.Context,
 	deliveries <-chan amqp.Delivery,
 	closed <-chan *amqp.Error,
-	cfg consumeConfig,
+	cfg config.Worker,
 ) ([]amqp.Delivery, error) {
 	var batch []amqp.Delivery
 	select {
@@ -300,9 +269,9 @@ func collect(
 		}
 		batch = append(batch, d)
 	}
-	timer := time.NewTimer(cfg.batchWait)
+	timer := time.NewTimer(cfg.BatchWait)
 	defer timer.Stop()
-	for len(batch) < cfg.batchSize {
+	for len(batch) < cfg.BatchSize {
 		select {
 		case d, ok := <-deliveries:
 			if !ok {

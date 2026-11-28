@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/perryprojects/qdrant-prototype/internal/auth"
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
 	"github.com/perryprojects/qdrant-prototype/internal/service"
@@ -213,22 +214,35 @@ func (h *harness) deps() rest.Deps {
 	}
 }
 
-func newHarness(t *testing.T, opts ...rest.Option) *harness {
+// testConfig is the default configuration with the test secret.
+func testConfig() *config.Config {
+	cfg := config.Default()
+	cfg.Auth.JWTSecret = string(secret())
+	return cfg
+}
+
+// newServer builds a server from deps and the default configuration.
+func newServer(d rest.Deps) (*rest.Server, error) {
+	cfg := testConfig()
+	return rest.New(d, cfg.HTTP, cfg.Auth, "")
+}
+
+// newHarness builds a server with secure cookies, a 1 MiB upload limit and no rate limit; change adjusts that.
+func newHarness(t *testing.T, change ...func(*config.Config)) *harness {
 	t.Helper()
-	iss, err := auth.NewIssuer(secret())
+	cfg := testConfig()
+	cfg.Auth.CookieSecure, cfg.Auth.LoginRatePerMin, cfg.HTTP.MaxUploadBytes = true, 0, 1<<20
+	for _, f := range change {
+		f(cfg)
+	}
+	iss, err := auth.NewIssuer(cfg.Auth, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := &harness{t: t, iss: iss,
 		auth:   &fakeAuth{user: domain.User{ID: uuid.New(), Email: "user@example.com", Role: domain.RoleUser}},
 		images: &fakeImages{}, search: &fakeSearch{}, admin: &fakeAdmin{}, limit: &fakeLimiter{}}
-	base := []rest.Option{
-		rest.WithSecureCookies(true),
-		rest.WithImageOrigins("http://localhost:9000"),
-		rest.WithMaxUpload(1 << 20),
-		rest.WithLoginRateLimit(0),
-	}
-	h.srv, err = rest.New(h.deps(), append(base, opts...)...)
+	h.srv, err = rest.New(h.deps(), cfg.HTTP, cfg.Auth, "http://localhost:9000")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +340,7 @@ func TestProtectedRoutesNeedAValidToken(t *testing.T) {
 func TestExpiredTokenIsRejected(t *testing.T) {
 	t.Parallel()
 	past := func() time.Time { return time.Now().Add(-time.Hour) }
-	iss, _ := auth.NewIssuer(secret(), auth.WithClock(past))
+	iss, _ := auth.NewIssuer(testConfig().Auth, past)
 	tok, _, _ := iss.Issue(domain.User{ID: uuid.New(), Role: domain.RoleUser})
 	wantError(t, newHarness(t).do("GET", "/api/v1/images", nil, bearer(tok)), 401, "token_expired")
 }
@@ -445,7 +459,7 @@ func TestLoginValidationAndFailures(t *testing.T) {
 
 func TestLoginIsRateLimitedPerIP(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, rest.WithLoginRateLimit(3))
+	h := newHarness(t, func(c *config.Config) { c.Auth.LoginRatePerMin = 3 })
 	attempt := func(ip string) int {
 		req := httptest.NewRequest(
 			http.MethodPost,
@@ -506,10 +520,13 @@ func TestRateLimitNeedsALimiter(t *testing.T) {
 	h := newHarness(t)
 	d := h.deps()
 	d.Limiter = nil
-	if _, err := rest.New(d, rest.WithLoginRateLimit(5)); err == nil {
+	cfg := testConfig()
+	cfg.Auth.LoginRatePerMin = 5
+	if _, err := rest.New(d, cfg.HTTP, cfg.Auth, ""); err == nil {
 		t.Fatal("an enabled rate limit without a limiter must be a construction error")
 	}
-	if _, err := rest.New(d, rest.WithLoginRateLimit(0)); err != nil {
+	cfg.Auth.LoginRatePerMin = 0
+	if _, err := rest.New(d, cfg.HTTP, cfg.Auth, ""); err != nil {
 		t.Fatalf("limit disabled: %v", err)
 	}
 }
@@ -799,7 +816,7 @@ func TestSecurityHeaders(t *testing.T) {
 	if hd.Get("X-Request-ID") == "" {
 		t.Error("every response carries a request id")
 	}
-	h2 := newHarness(t, rest.WithSecureCookies(false))
+	h2 := newHarness(t, func(c *config.Config) { c.Auth.CookieSecure = false })
 	rec2 := httptest.NewRecorder()
 	h2.srv.Handler().ServeHTTP(rec2, tlsReq)
 	if rec2.Header().Get("Strict-Transport-Security") != "" {
@@ -846,7 +863,7 @@ func TestSPAServing(t *testing.T) {
 	// without a built frontend the API still works
 	d := h.deps()
 	d.Frontend = nil
-	srv, err := rest.New(d)
+	srv, err := newServer(d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -865,7 +882,7 @@ func TestReadyz(t *testing.T) {
 	}
 	d := h.deps()
 	d.Ready = func(context.Context) error { return errors.New("db down") }
-	srv, _ := rest.New(d)
+	srv, _ := newServer(d)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	wantError(t, rec, 503, "not_ready")
@@ -876,7 +893,7 @@ func TestPanicBecomesJSON500(t *testing.T) {
 	h := newHarness(t)
 	d := h.deps()
 	d.Search = panicSearch{}
-	srv, _ := rest.New(d)
+	srv, _ := newServer(d)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=x", nil)
 	req.Header.Set("Authorization", "Bearer "+h.token(domain.RoleUser))
 	rec := httptest.NewRecorder()
@@ -915,7 +932,7 @@ func TestServeStartsAndStopsGracefully(t *testing.T) {
 
 func TestReadinessFlipsBeforeTheServerStops(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, rest.WithShutdownDelay(600*time.Millisecond))
+	h := newHarness(t, func(c *config.Config) { c.HTTP.ShutdownDelay = 600 * time.Millisecond })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	addr := make(chan string, 1)
@@ -976,7 +993,9 @@ func TestOpenAPIIsServedPublicly(t *testing.T) {
 
 func TestOnlyConfiguredProxiesAreTrusted(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, rest.WithLoginRateLimit(2), rest.WithTrustedProxies("10.0.0.0/8"))
+	h := newHarness(t, func(c *config.Config) {
+		c.Auth.LoginRatePerMin, c.HTTP.TrustedProxies = 2, []string{"10.0.0.0/8"}
+	})
 	login := func(remote, forwarded string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
 			jsonBody(map[string]string{"email": "user@example.com", "password": "wrong-password"}))

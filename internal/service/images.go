@@ -18,11 +18,9 @@ import (
 )
 
 const (
-	defaultPresignTTL = 15 * time.Minute
-	defaultMaxUpload  = 25 << 20
-	mebibyte          = 1 << 20
-	sniffLen          = 512 // bytes http.DetectContentType looks at
-	discardTimeout    = 10 * time.Second
+	mebibyte       = 1 << 20
+	sniffLen       = 512 // bytes http.DetectContentType looks at
+	discardTimeout = 10 * time.Second
 )
 
 type (
@@ -65,22 +63,9 @@ type Images struct {
 	maxUpload  int64
 }
 
-// ImageOption configures NewImages.
-type ImageOption func(*Images)
-
-// WithPresignTTL sets how long download URLs stay valid (default 15 minutes).
-func WithPresignTTL(d time.Duration) ImageOption { return func(s *Images) { s.presignTTL = d } }
-
-// WithMaxUpload sets the maximum accepted image size in bytes (default 25 MiB).
-func WithMaxUpload(n int64) ImageOption { return func(s *Images) { s.maxUpload = n } }
-
-// NewImages creates the service.
-func NewImages(deps ImageDeps, opts ...ImageOption) *Images {
-	s := &Images{ImageDeps: deps, presignTTL: defaultPresignTTL, maxUpload: defaultMaxUpload}
-	for _, o := range opts {
-		o(s)
-	}
-	return s
+// NewImages creates the service. Download URLs stay valid for presignTTL; uploads may have maxUpload bytes.
+func NewImages(deps ImageDeps, presignTTL time.Duration, maxUpload int64) *Images {
+	return &Images{ImageDeps: deps, presignTTL: presignTTL, maxUpload: maxUpload}
 }
 
 // ImageView is an image together with a short-lived download URL.

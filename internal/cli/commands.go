@@ -42,15 +42,7 @@ func (c *cli) serveCmd() *cobra.Command {
 				return err
 			}
 			ctx := cmd.Context()
-			ct, err := app.New(
-				ctx,
-				cfg,
-				log,
-				app.WithPostgres(),
-				app.WithBlobStore(),
-				app.WithEmbedder(),
-				app.WithPublisher(),
-			)
+			ct, err := app.New(ctx, cfg, log, needServe)
 			if err != nil {
 				return err
 			}
@@ -127,7 +119,7 @@ func (c *cli) workerCmd() *cobra.Command {
 				return err
 			}
 			ctx := cmd.Context()
-			ct, err := app.New(ctx, cfg, log, app.WithPostgres(), app.WithBlobStore(), app.WithEmbedder())
+			ct, err := app.New(ctx, cfg, log, config.NeedPostgres|config.NeedS3|config.NeedEmbedder)
 			if err != nil {
 				return err
 			}
@@ -144,9 +136,7 @@ func (c *cli) workerCmd() *cobra.Command {
 				"max_attempts",
 				w.MaxAttempts,
 			)
-			return rabbitmq.Consume(ctx, cfg.RabbitMQ.URL, rabbitmq.Deps{Log: log}, ct.Indexer().HandleBatch,
-				rabbitmq.WithBatchSize(w.BatchSize), rabbitmq.WithBatchWait(w.BatchWait),
-				rabbitmq.WithConcurrency(w.Concurrency), rabbitmq.WithRetryDelay(w.RetryDelay))
+			return rabbitmq.Consume(ctx, cfg.RabbitMQ.URL, rabbitmq.Deps{Log: log}, ct.Indexer().HandleBatch, w)
 		},
 	}
 }
@@ -200,7 +190,7 @@ func (c *cli) importCmd() *cobra.Command {
 				return err
 			}
 			ctx := cmd.Context()
-			ct, err := app.New(ctx, cfg, log, app.WithPostgres(), app.WithBlobStore(), app.WithPublisher())
+			ct, err := app.New(ctx, cfg, log, config.NeedPostgres|config.NeedS3|config.NeedRabbitMQ)
 			if err != nil {
 				return err
 			}
@@ -276,7 +266,7 @@ func (c *cli) userCmd() *cobra.Command {
 				}
 				generated = true
 			}
-			ct, err := app.New(cmd.Context(), c.rt.cfg, c.rt.log, app.WithPostgres())
+			ct, err := app.New(cmd.Context(), c.rt.cfg, c.rt.log, config.NeedPostgres)
 			if err != nil {
 				return err
 			}

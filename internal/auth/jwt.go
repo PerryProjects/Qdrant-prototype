@@ -8,11 +8,9 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 )
-
-// defaultAccessTTL is the lifetime of an access token; refresh tokens bridge the gap.
-const defaultAccessTTL = 15 * time.Minute
 
 // Claims are the access-token claims: the registered ones (sub = user ID) plus the role.
 type Claims struct {
@@ -34,34 +32,27 @@ type Issuer struct {
 	parser   *jwt.Parser
 }
 
-// IssuerOption configures NewIssuer.
-type IssuerOption func(*Issuer)
-
-// WithIssuer sets the `iss` claim that is written and required (default "imgsearch").
-func WithIssuer(iss string) IssuerOption { return func(i *Issuer) { i.issuer = iss } }
-
-// WithAudience sets the `aud` claim that is written and required (default "imgsearch-web").
-func WithAudience(aud string) IssuerOption { return func(i *Issuer) { i.audience = aud } }
-
-// WithAccessTTL sets the token lifetime (default 15 minutes).
-func WithAccessTTL(d time.Duration) IssuerOption { return func(i *Issuer) { i.ttl = d } }
-
-// WithClock replaces the time source (for tests).
-func WithClock(now func() time.Time) IssuerOption { return func(i *Issuer) { i.now = now } }
-
 const (
 	minSecretLen = 32
 	leeway       = 5 * time.Second // tolerated clock difference between replicas
 )
 
-// NewIssuer creates an Issuer. The secret must be at least 32 bytes.
-func NewIssuer(secret []byte, opts ...IssuerOption) (*Issuer, error) {
-	if len(secret) < minSecretLen {
+// NewIssuer creates an Issuer that signs with cfg.JWTSecret (at least 32 bytes), writes and requires the claims
+// iss = cfg.Issuer and aud = cfg.Audience, and issues tokens valid for cfg.AccessTTL. now is the time source; nil
+// means [time.Now] (tests pass their own clock).
+func NewIssuer(cfg config.Auth, now func() time.Time) (*Issuer, error) {
+	if len(cfg.JWTSecret) < minSecretLen {
 		return nil, fmt.Errorf("auth: JWT secret must be at least %d bytes", minSecretLen)
 	}
-	i := &Issuer{secret: secret, issuer: "imgsearch", audience: "imgsearch-web", ttl: defaultAccessTTL, now: time.Now}
-	for _, o := range opts {
-		o(i)
+	if now == nil {
+		now = time.Now
+	}
+	i := &Issuer{
+		secret:   []byte(cfg.JWTSecret),
+		issuer:   cfg.Issuer,
+		audience: cfg.Audience,
+		ttl:      cfg.AccessTTL,
+		now:      now,
 	}
 	i.parser = jwt.NewParser(
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), // refuses `none` and algorithm confusion

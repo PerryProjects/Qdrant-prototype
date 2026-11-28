@@ -143,9 +143,8 @@ func (e *env) UpsertBatch(_ context.Context, pts []domain.VectorPoint) error {
 	return nil
 }
 
-func (e *env) indexer(opts ...worker.Option) *worker.Indexer {
-	return worker.New(worker.Deps{Repo: e, Blobs: e, Embedder: e, Vectors: e, Log: logging.Nop()}, "m1",
-		append([]worker.Option{worker.WithMaxAttempts(3)}, opts...)...)
+func (e *env) indexer() *worker.Indexer {
+	return worker.New(worker.Deps{Repo: e, Blobs: e, Embedder: e, Vectors: e, Log: logging.Nop()}, "m1", 3)
 }
 
 func ids(items ...domain.QueuedJob) []uuid.UUID {
@@ -375,10 +374,9 @@ func TestDownloadsAreBoundedAndParallel(t *testing.T) {
 	for i := range 12 {
 		items = append(items, e.add(fmt.Sprintf("img%d", i)))
 	}
-	ix := e.indexer(worker.WithFetchParallel(3))
-	ix.HandleBatch(context.Background(), items)
-	if e.maxFetchActive > 3 {
-		t.Fatalf("%d concurrent downloads, limit 3", e.maxFetchActive)
+	e.indexer().HandleBatch(context.Background(), items)
+	if e.maxFetchActive > 4 { // fetchParallel
+		t.Fatalf("%d concurrent downloads, limit 4", e.maxFetchActive)
 	}
 	if len(e.upsertCalls) != 1 || len(e.upsertCalls[0]) != 12 {
 		t.Fatalf("upserts: %v", e.upsertCalls)

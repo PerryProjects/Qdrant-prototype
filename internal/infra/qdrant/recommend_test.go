@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant/qdranttest"
@@ -75,7 +76,7 @@ func TestRecommendAndVectorsWithTheFake(t *testing.T) {
 	t.Parallel()
 	f := qdranttest.New()
 	defer f.Close()
-	checkRecommendAndVectors(t, qdrant.New(f.URL, "imgs"))
+	checkRecommendAndVectors(t, qdrant.New(config.Qdrant{URL: f.URL, Collection: "imgs"}))
 }
 
 func TestRecommendAndVectorsAgainstRealQdrant(t *testing.T) {
@@ -87,5 +88,5 @@ func TestRecommendAndVectorsAgainstRealQdrant(t *testing.T) {
 	url = strings.TrimRight(url, "/")
 	name := "it-" + uuid.NewString()[:8]
 	t.Cleanup(func() { call(t, http.MethodDelete, url+"/collections/"+name, key) })
-	checkRecommendAndVectors(t, qdrant.New(url, name, qdrant.WithAPIKey(key)))
+	checkRecommendAndVectors(t, qdrant.New(config.Qdrant{URL: url, Collection: name, APIKey: key}))
 }

@@ -16,44 +16,16 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/outage"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres/query"
-)
-
-const (
-	defaultMaxOpen     = 25
-	defaultMaxIdle     = 5
-	defaultMaxLifetime = 30 * time.Minute
-	defaultSlowQuery   = 200 * time.Millisecond
 )
 
 // Deps are the collaborators of a Store.
 type Deps struct {
 	Log *zap.SugaredLogger
 }
-
-type options struct {
-	maxOpen, maxIdle int
-	maxLifetime      time.Duration
-	slow             time.Duration
-}
-
-// Option configures Open.
-type Option func(*options)
-
-// WithMaxOpenConns bounds the connection pool. Remember that every replica has its own pool: replicas ×
-// this value must stay below Postgres' max_connections.
-func WithMaxOpenConns(n int) Option { return func(o *options) { o.maxOpen = n } }
-
-// WithMaxIdleConns sets how many idle connections stay open.
-func WithMaxIdleConns(n int) Option { return func(o *options) { o.maxIdle = n } }
-
-// WithConnMaxLifetime recycles connections after d.
-func WithConnMaxLifetime(d time.Duration) Option { return func(o *options) { o.maxLifetime = d } }
-
-// WithSlowQueryThreshold logs queries slower than d as warnings.
-func WithSlowQueryThreshold(d time.Duration) Option { return func(o *options) { o.slow = d } }
 
 // Store owns the connection pool and hands out the repositories.
 type Store struct {
@@ -87,22 +59,17 @@ func wrap(op string, err error) error {
 	return fmt.Errorf("postgres: %s: %w", op, err)
 }
 
-// Open connects, configures the pool and verifies the connection.
-func Open(ctx context.Context, dsn string, deps Deps, opts ...Option) (*Store, error) {
-	o := options{
-		maxOpen: defaultMaxOpen, maxIdle: defaultMaxIdle, maxLifetime: defaultMaxLifetime, slow: defaultSlowQuery,
-	}
-	for _, opt := range opts {
-		opt(&o)
-	}
-	db, err := gorm.Open(gormpg.Open(dsn), &gorm.Config{
+// Open connects to cfg.URL, configures the pool and verifies the connection. Every replica has its own pool:
+// replicas × cfg.MaxOpenConns must stay below Postgres' max_connections.
+func Open(ctx context.Context, cfg config.Postgres, deps Deps) (*Store, error) {
+	db, err := gorm.Open(gormpg.Open(cfg.URL), &gorm.Config{
 		// A single statement is already atomic; skipping gorm's implicit transaction per write saves
 		// two round trips for every create/update.
 		SkipDefaultTransaction: true,
 		PrepareStmt:            true,
 		TranslateError:         true, // unique violations -> gorm.ErrDuplicatedKey
 		NowFunc:                func() time.Time { return time.Now().UTC() },
-		Logger:                 &zapLogger{log: deps.Log, slow: o.slow},
+		Logger:                 &zapLogger{log: deps.Log, slow: cfg.SlowQueryThreshold},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("postgres: %w", err)
@@ -111,9 +78,9 @@ func Open(ctx context.Context, dsn string, deps Deps, opts ...Option) (*Store, e
 	if err != nil {
 		return nil, fmt.Errorf("postgres: %w", err)
 	}
-	sqlDB.SetMaxOpenConns(o.maxOpen)
-	sqlDB.SetMaxIdleConns(o.maxIdle)
-	sqlDB.SetConnMaxLifetime(o.maxLifetime)
+	sqlDB.SetMaxOpenConns(cfg.MaxOpenConns)
+	sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
+	sqlDB.SetConnMaxLifetime(cfg.ConnMaxLifetime)
 	if err = sqlDB.PingContext(ctx); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("postgres: ping: %w", err)

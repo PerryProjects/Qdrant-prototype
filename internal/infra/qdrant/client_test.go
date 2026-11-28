@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant/qdranttest"
@@ -18,7 +19,7 @@ func TestEnsureCollectionCreatesAndIsIdempotent(t *testing.T) {
 	t.Parallel()
 	f := qdranttest.New()
 	defer f.Close()
-	c := qdrant.New(f.URL, "imgs")
+	c := qdrant.New(config.Qdrant{URL: f.URL, Collection: "imgs"})
 	ctx := context.Background()
 
 	if err := c.EnsureCollection(ctx, 4); err != nil {
@@ -42,7 +43,7 @@ func TestEnsureCollectionRejectsDimensionMismatch(t *testing.T) {
 	t.Parallel()
 	f := qdranttest.New()
 	defer f.Close()
-	c := qdrant.New(f.URL, "imgs")
+	c := qdrant.New(config.Qdrant{URL: f.URL, Collection: "imgs"})
 	if err := c.EnsureCollection(context.Background(), 4); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +57,7 @@ func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 	t.Parallel()
 	f := qdranttest.New()
 	defer f.Close()
-	c := qdrant.New(f.URL, "imgs")
+	c := qdrant.New(config.Qdrant{URL: f.URL, Collection: "imgs"})
 	ctx := context.Background()
 	if err := c.EnsureCollection(ctx, 3); err != nil {
 		t.Fatal(err)
@@ -76,7 +77,9 @@ func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 	must(
 		c.UpsertBatch(
 			ctx,
-			[]domain.VectorPoint{{ID: "00000000-0000-0000-0000-000000000002", Vector: []float32{0.9, 0.1, 0}, Model: "m1"}},
+			[]domain.VectorPoint{
+				{ID: "00000000-0000-0000-0000-000000000002", Vector: []float32{0.9, 0.1, 0}, Model: "m1"},
+			},
 		),
 	)
 	must(
@@ -127,7 +130,7 @@ func TestErrorsAreSurfaced(t *testing.T) {
 	t.Parallel()
 	f := qdranttest.New()
 	defer f.Close()
-	c := qdrant.New(f.URL, "missing")
+	c := qdrant.New(config.Qdrant{URL: f.URL, Collection: "missing"})
 	if _, err := c.Search(
 		context.Background(),
 		[]float32{1},
@@ -143,7 +146,7 @@ func TestUpsertBatchIsOneRequest(t *testing.T) {
 	t.Parallel()
 	f := qdranttest.New()
 	defer f.Close()
-	c := qdrant.New(f.URL, "imgs")
+	c := qdrant.New(config.Qdrant{URL: f.URL, Collection: "imgs"})
 	ctx := context.Background()
 	if err := c.EnsureCollection(ctx, 2); err != nil {
 		t.Fatal(err)
@@ -185,10 +188,12 @@ func TestEnsureCollectionToleratesAReplicaCreatingItFirst(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if err := qdrant.New(srv.URL, "imgs").EnsureCollection(context.Background(), 4); err != nil {
+	if err := qdrant.New(config.Qdrant{URL: srv.URL, Collection: "imgs"}).
+		EnsureCollection(context.Background(), 4); err != nil {
 		t.Fatalf("losing the creation race must not be an error: %v", err)
 	}
-	if err := qdrant.New(srv.URL, "imgs").EnsureCollection(context.Background(), 8); err == nil {
+	if err := qdrant.New(config.Qdrant{URL: srv.URL, Collection: "imgs"}).
+		EnsureCollection(context.Background(), 8); err == nil {
 		t.Fatal("a collection another replica created with a different size must still be rejected")
 	}
 }
@@ -200,10 +205,14 @@ func TestOutagesAreRecognisable(t *testing.T) {
 	}))
 	defer down.Close()
 	ctx := context.Background()
-	if _, err := qdrant.New(down.URL, "c").Search(ctx, []float32{1}, 1, "m"); !errors.Is(err, qdrant.ErrUnavailable) {
+	if _, err := qdrant.New(config.Qdrant{URL: down.URL, Collection: "c"}).
+		Search(ctx, []float32{1}, 1, "m"); !errors.Is(
+		err,
+		qdrant.ErrUnavailable,
+	) {
 		t.Fatalf("HTTP 503 must read as unavailable, got %v", err)
 	}
-	if _, err := qdrant.New("http://127.0.0.1:1", "c").
+	if _, err := qdrant.New(config.Qdrant{URL: "http://127.0.0.1:1", Collection: "c"}).
 		Search(ctx, []float32{1}, 1, "m"); !errors.Is(
 		err,
 		qdrant.ErrUnavailable,
@@ -212,7 +221,11 @@ func TestOutagesAreRecognisable(t *testing.T) {
 	}
 	f := qdranttest.New()
 	defer f.Close()
-	if _, err := qdrant.New(f.URL, "missing").Search(ctx, []float32{1}, 1, "m"); errors.Is(err, qdrant.ErrUnavailable) {
+	if _, err := qdrant.New(config.Qdrant{URL: f.URL, Collection: "missing"}).
+		Search(ctx, []float32{1}, 1, "m"); errors.Is(
+		err,
+		qdrant.ErrUnavailable,
+	) {
 		t.Fatalf("a 404 is a client error, not an outage: %v", err)
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
@@ -64,7 +65,9 @@ func setupWithLog(t *testing.T, log *zap.SugaredLogger) (*postgres.Store, *gorm.
 		t.Fatal(err)
 	}
 	applyMigrations(t, raw)
-	st, err := postgres.Open(ctx, u.String(), postgres.Deps{Log: log})
+	pgCfg := config.Default().Postgres
+	pgCfg.URL = u.String()
+	st, err := postgres.Open(ctx, pgCfg, postgres.Deps{Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}

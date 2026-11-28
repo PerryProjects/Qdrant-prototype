@@ -188,7 +188,12 @@ func load(dir string) ([][]byte, []string, error) {
 }
 
 // embedImages sends count images starting at index start (cycling through blobs) as one request.
-func embedImages(ctx context.Context, c *embedding.Client, blobs [][]byte, start, count int) (domain.EmbeddingBatch, error) {
+func embedImages(
+	ctx context.Context,
+	c *embedding.Client,
+	blobs [][]byte,
+	start, count int,
+) (domain.EmbeddingBatch, error) {
 	chunk := make([][]byte, count)
 	for i := range chunk {
 		chunk[i] = blobs[(start+i)%len(blobs)]

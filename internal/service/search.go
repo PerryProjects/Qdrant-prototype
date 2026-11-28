@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 )
 
@@ -67,32 +68,19 @@ type Search struct {
 	cache         *queryCache
 }
 
-// SearchOption configures NewSearch.
-type SearchOption func(*Search)
-
-// WithSearchPresignTTL sets how long result URLs stay valid (default 15 minutes).
-func WithSearchPresignTTL(d time.Duration) SearchOption { return func(s *Search) { s.presignTTL = d } }
-
-// WithMinScore drops hits whose cosine similarity is below floor. Without a cut-off a query always returns
-// the `limit` nearest images, however unrelated (default 0 = off; the right value depends on the model).
-func WithMinScore(floor float32) SearchOption { return func(s *Search) { s.minScore = floor } }
-
-// WithRelativeScore drops hits that score less than ratio times the best hit (0..1, default 0 = off). It
-// keeps a result list short when a query has a few clear matches.
-func WithRelativeScore(ratio float32) SearchOption {
-	return func(s *Search) { s.relativeScore = ratio }
-}
-
-// WithQueryCache keeps the embeddings of the last `size` distinct queries (default 0 = off).
-func WithQueryCache(size int) SearchOption { return func(s *Search) { s.cache = newQueryCache(size) } }
-
-// NewSearch creates the service.
-func NewSearch(deps SearchDeps, opts ...SearchOption) *Search {
-	s := &Search{SearchDeps: deps, presignTTL: defaultPresignTTL}
-	for _, o := range opts {
-		o(s)
+// NewSearch creates the service. Result URLs stay valid for presignTTL. cfg.MinScore drops hits whose cosine
+// similarity is below it: without a cut-off a query always returns the `limit` nearest images, however unrelated
+// (0 = off; the right value depends on the model). cfg.RelativeScore drops hits that score less than that fraction
+// of the best hit, which keeps a list short when a query has a few clear matches (0 = off). cfg.CacheSize keeps the
+// embeddings of that many distinct queries (0 = off).
+func NewSearch(deps SearchDeps, cfg config.Search, presignTTL time.Duration) *Search {
+	return &Search{
+		SearchDeps:    deps,
+		presignTTL:    presignTTL,
+		minScore:      float32(cfg.MinScore),
+		relativeScore: float32(cfg.RelativeScore),
+		cache:         newQueryCache(cfg.CacheSize),
 	}
-	return s
 }
 
 const (

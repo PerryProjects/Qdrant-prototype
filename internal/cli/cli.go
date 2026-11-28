@@ -61,11 +61,11 @@ func NewRoot(version string) *cobra.Command {
 			case "version", "help", "completion", "__complete":
 				return nil
 			}
-			cfg, err := config.Load(config.WithFile(c.configFile))
+			cfg, err := config.Load(c.configFile)
 			if err != nil {
 				return err
 			}
-			log, err := logging.New(logging.WithLevel(cfg.Log.Level), logging.WithFormat(cfg.Log.Format))
+			log, err := logging.New(logging.Options{Level: cfg.Log.Level, Format: cfg.Log.Format})
 			if err != nil {
 				return err
 			}

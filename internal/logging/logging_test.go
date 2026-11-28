@@ -12,7 +12,7 @@ import (
 func TestJSONOutputAndLevelFilter(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	log, err := logging.New(logging.WithLevel("warn"), logging.WithOutput(&buf))
+	log, err := logging.New(logging.Options{Level: "warn", Output: &buf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestJSONOutputAndLevelFilter(t *testing.T) {
 func TestSlogBridgeEndsUpInZap(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	log, _ := logging.New(logging.WithOutput(&buf))
+	log, _ := logging.New(logging.Options{Output: &buf})
 	logging.Slog(log).Error("from echo", "path", "/x")
 	if out := buf.String(); !strings.Contains(out, `"msg":"from echo"`) || !strings.Contains(out, `"path":"/x"`) {
 		t.Fatalf("slog record not forwarded: %q", out)
@@ -39,13 +39,13 @@ func TestSlogBridgeEndsUpInZap(t *testing.T) {
 
 func TestInvalidSettingsAreRejected(t *testing.T) {
 	t.Parallel()
-	if _, err := logging.New(logging.WithLevel("loud")); err == nil {
+	if _, err := logging.New(logging.Options{Level: "loud"}); err == nil {
 		t.Error("invalid level must be rejected")
 	}
-	if _, err := logging.New(logging.WithFormat("xml")); err == nil {
+	if _, err := logging.New(logging.Options{Format: "xml"}); err == nil {
 		t.Error("invalid format must be rejected")
 	}
-	if _, err := logging.New(logging.WithFormat("console"), logging.WithOutput(&bytes.Buffer{})); err != nil {
+	if _, err := logging.New(logging.Options{Format: "console", Output: &bytes.Buffer{}}); err != nil {
 		t.Errorf("console format: %v", err)
 	}
 }

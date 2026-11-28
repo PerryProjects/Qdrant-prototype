@@ -26,7 +26,10 @@ func (r *RateLimitRepo) Hit(ctx context.Context, key string) (int, error) {
 	row := model.RateLimit{Key: key, Hits: 1} // zero WindowStart: the database fills in the current minute
 	err := rl.WithContext(ctx).Clauses(
 		clause.OnConflict{
-			Columns: []clause.Column{{Name: rl.Key.ColumnName().String()}, {Name: rl.WindowStart.ColumnName().String()}},
+			Columns: []clause.Column{
+				{Name: rl.Key.ColumnName().String()},
+				{Name: rl.WindowStart.ColumnName().String()},
+			},
 			DoUpdates: clause.Set{{Column: clause.Column{Name: rl.Hits.ColumnName().String()}, Value: rl.Hits.Add(1)}},
 		},
 		clause.Returning{Columns: []clause.Column{{Name: rl.Hits.ColumnName().String()}}},

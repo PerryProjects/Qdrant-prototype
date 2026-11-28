@@ -12,6 +12,7 @@ import (
 
 	amqp "github.com/rabbitmq/amqp091-go"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/rabbitmq"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
@@ -50,21 +51,16 @@ func run(t *testing.T, url string, h rabbitmq.BatchHandler) func() {
 	return runOpt(
 		t,
 		url,
-		[]rabbitmq.ConsumeOption{
-			rabbitmq.WithBatchSize(1),
-			rabbitmq.WithBatchWait(time.Millisecond),
-			rabbitmq.WithConcurrency(2),
-			rabbitmq.WithRetryDelay(retryDelay),
-		},
+		config.Worker{BatchSize: 1, BatchWait: time.Millisecond, Concurrency: 2, RetryDelay: retryDelay},
 		h,
 	)
 }
 
-func runOpt(t *testing.T, url string, opt []rabbitmq.ConsumeOption, h rabbitmq.BatchHandler) func() {
+func runOpt(t *testing.T, url string, cfg config.Worker, h rabbitmq.BatchHandler) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- rabbitmq.Consume(ctx, url, rabbitmq.Deps{Log: logging.Nop()}, h, opt...) }()
+	go func() { done <- rabbitmq.Consume(ctx, url, rabbitmq.Deps{Log: logging.Nop()}, h, cfg) }()
 	var once sync.Once
 	return func() { // idempotent: tests call it explicitly and via defer
 		once.Do(func() {
@@ -198,12 +194,7 @@ func TestBatchesAreFormedAndOutcomesAppliedPerItem(t *testing.T) {
 	stop := runOpt(
 		t,
 		url,
-		[]rabbitmq.ConsumeOption{
-			rabbitmq.WithBatchSize(4),
-			rabbitmq.WithBatchWait(time.Second),
-			rabbitmq.WithConcurrency(1),
-			rabbitmq.WithRetryDelay(retryDelay),
-		},
+		config.Worker{BatchSize: 4, BatchWait: time.Second, Concurrency: 1, RetryDelay: retryDelay},
 		func(_ context.Context, items []domain.QueuedJob) []domain.JobOutcome {
 			mu.Lock()
 			defer mu.Unlock()
@@ -255,12 +246,7 @@ func TestPartialBatchIsDispatchedAfterBatchWait(t *testing.T) {
 	stop := runOpt(
 		t,
 		url,
-		[]rabbitmq.ConsumeOption{
-			rabbitmq.WithBatchSize(8),
-			rabbitmq.WithBatchWait(150 * time.Millisecond),
-			rabbitmq.WithConcurrency(1),
-			rabbitmq.WithRetryDelay(retryDelay),
-		},
+		config.Worker{BatchSize: 8, BatchWait: 150 * time.Millisecond, Concurrency: 1, RetryDelay: retryDelay},
 		func(_ context.Context, items []domain.QueuedJob) []domain.JobOutcome {
 			got <- len(items)
 			return make([]domain.JobOutcome, len(items))

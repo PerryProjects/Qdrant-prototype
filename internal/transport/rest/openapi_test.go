@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
 	"github.com/perryprojects/qdrant-prototype/internal/transport/rest"
 )
@@ -15,7 +16,9 @@ import (
 // removed or renamed without regenerating it (`task docs`).
 func TestOpenAPISpecMatchesTheRegisteredRoutes(t *testing.T) {
 	t.Parallel()
-	srv, err := rest.New(rest.Deps{Log: logging.Nop()}, rest.WithLoginRateLimit(0))
+	cfg := config.Default()
+	cfg.Auth.LoginRatePerMin = 0
+	srv, err := rest.New(rest.Deps{Log: logging.Nop()}, cfg.HTTP, cfg.Auth, "")
 	if err != nil {
 		t.Fatal(err)
 	}

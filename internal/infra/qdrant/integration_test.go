@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 )
@@ -32,7 +33,7 @@ func TestAgainstRealQdrant(t *testing.T) {
 
 	name := "it-" + uuid.NewString()[:8]
 	t.Cleanup(func() { call(t, http.MethodDelete, url+"/collections/"+name, key) })
-	c := qdrant.New(url, name, qdrant.WithAPIKey(key))
+	c := qdrant.New(config.Qdrant{URL: url, Collection: name, APIKey: key})
 
 	if err := c.EnsureCollection(ctx, 3); err != nil {
 		t.Fatal(err)
@@ -67,7 +68,10 @@ func TestAgainstRealQdrant(t *testing.T) {
 	}
 
 	// Upserting the same ID overwrites instead of adding a point.
-	if err = c.UpsertBatch(ctx, []domain.VectorPoint{{ID: ids[0], Vector: []float32{0, 0, 1}, Model: "m1"}}); err != nil {
+	if err = c.UpsertBatch(
+		ctx,
+		[]domain.VectorPoint{{ID: ids[0], Vector: []float32{0, 0, 1}, Model: "m1"}},
+	); err != nil {
 		t.Fatal(err)
 	}
 	var info struct {
@@ -83,7 +87,7 @@ func TestAgainstRealQdrant(t *testing.T) {
 	}
 
 	// A wrong key is an error, not an empty result.
-	bad := qdrant.New(url, name, qdrant.WithAPIKey("wrong-key"))
+	bad := qdrant.New(config.Qdrant{URL: url, Collection: name, APIKey: "wrong-key"})
 	if _, err = bad.Search(ctx, []float32{1, 0, 0}, 1, "m1"); err == nil {
 		t.Fatal("a wrong API key must fail")
 	}

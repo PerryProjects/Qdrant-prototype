@@ -65,7 +65,7 @@ func (h *handlers) setRefreshCookie(c *echo.Context, token string, expires time.
 	//nolint:gosec // G124: Secure is configurable on purpose (plain-HTTP local dev); production default is true.
 	c.SetCookie(&http.Cookie{
 		Name: refreshCookie, Value: token, Path: authPath, Expires: expires,
-		HttpOnly: true, Secure: h.cfg.cookieSecure, SameSite: http.SameSiteStrictMode,
+		HttpOnly: true, Secure: h.auth.CookieSecure, SameSite: http.SameSiteStrictMode,
 	})
 }
 
@@ -73,7 +73,7 @@ func (h *handlers) clearRefreshCookie(c *echo.Context) {
 	//nolint:gosec // G124: Secure is configurable on purpose (plain-HTTP local dev); production default is true.
 	c.SetCookie(&http.Cookie{
 		Name: refreshCookie, Value: "", Path: authPath, MaxAge: -1,
-		HttpOnly: true, Secure: h.cfg.cookieSecure, SameSite: http.SameSiteStrictMode,
+		HttpOnly: true, Secure: h.auth.CookieSecure, SameSite: http.SameSiteStrictMode,
 	})
 }
 
@@ -201,7 +201,7 @@ func (h *handlers) me(c *echo.Context) error {
 //	@Failure		415		{object}	ErrorResponse
 //	@Router			/images [post]
 func (h *handlers) upload(c *echo.Context) error {
-	c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, h.cfg.maxUpload+multipartSlack)
+	c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, h.http.MaxUploadBytes+multipartSlack)
 	fh, err := c.FormFile("file")
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {

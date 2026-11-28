@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
@@ -194,8 +195,8 @@ func pngBytes() []byte {
 	return b.Bytes()
 }
 
-func imageService(m *mem, opts ...service.ImageOption) *service.Images {
-	return service.NewImages(service.ImageDeps{Repo: m, Blobs: m, Queue: m, Log: logging.Nop()}, opts...)
+func imageService(m *mem, maxUpload int64) *service.Images {
+	return service.NewImages(service.ImageDeps{Repo: m, Blobs: m, Queue: m, Log: logging.Nop()}, time.Minute, maxUpload)
 }
 
 func upload(t *testing.T, s *service.Images, data []byte) (service.UploadResult, error) {
@@ -218,6 +219,7 @@ func TestUploadStreamsRecordsAndEnqueues(t *testing.T) {
 	owner := uuid.New()
 	res, err := imageService(
 		m,
+		25<<20,
 	).Upload(context.Background(), service.UploadInput{OwnerID: owner, Filename: "cat.png", Size: int64(len(data)), Content: bytes.NewReader(data)})
 	if err != nil || !res.Queued {
 		t.Fatalf("%+v, %v", res, err)
@@ -238,7 +240,7 @@ func TestUploadStreamsRecordsAndEnqueues(t *testing.T) {
 
 func TestUploadRejections(t *testing.T) {
 	t.Parallel()
-	s := imageService(newMem(), service.WithMaxUpload(1024))
+	s := imageService(newMem(), 1024)
 	for name, tc := range map[string]struct {
 		data []byte
 		kind domain.Kind
@@ -259,7 +261,7 @@ func TestUploadFailureModes(t *testing.T) {
 	m.putErr = errors.New("s3 down")
 	if _, err := upload(
 		t,
-		imageService(m),
+		imageService(m, 25<<20),
 		pngBytes(),
 	); domain.KindOf(err) != domain.KindUnavailable ||
 		len(m.rows) != 0 {
@@ -267,7 +269,7 @@ func TestUploadFailureModes(t *testing.T) {
 	}
 	m = newMem()
 	m.enqueueErr = errors.New("rabbit down")
-	res, err := upload(t, imageService(m), pngBytes())
+	res, err := upload(t, imageService(m, 25<<20), pngBytes())
 	if err != nil || res.Queued || len(m.rows) != 1 {
 		t.Fatalf("queue outage must not fail the upload: %+v %v rows=%d", res, err, len(m.rows))
 	}
@@ -276,8 +278,8 @@ func TestUploadFailureModes(t *testing.T) {
 func TestListAndGetAddPresignedURLs(t *testing.T) {
 	t.Parallel()
 	m := newMem()
-	res, _ := upload(t, imageService(m), pngBytes())
-	s := imageService(m)
+	res, _ := upload(t, imageService(m, 25<<20), pngBytes())
+	s := imageService(m, 25<<20)
 	v, err := s.Get(context.Background(), res.ID)
 	if err != nil || v.URL == "" || v.ID != res.ID {
 		t.Fatalf("%+v %v", v, err)
@@ -296,10 +298,10 @@ func hit(id uuid.UUID, score float32) domain.VectorHit {
 	return h
 }
 
-func searchService(m *mem, opts ...service.SearchOption) *service.Search {
+func searchService(m *mem, cfg config.Search) *service.Search {
 	return service.NewSearch(
 		service.SearchDeps{Embedder: m, Vectors: m, Images: m, Blobs: m, Log: logging.Nop(), Model: "m1"},
-		opts...)
+		cfg, time.Minute)
 }
 
 func TestSearchKeepsRankingSkipsOrphans(t *testing.T) {
@@ -310,7 +312,7 @@ func TestSearchKeepsRankingSkipsOrphans(t *testing.T) {
 	m.rows[b] = domain.Image{ID: b, S3Key: "images/b", Filename: "b.jpg", Status: domain.StatusIndexed}
 	m.hits = []domain.VectorHit{hit(b, 0.9), hit(orphan, 0.8), hit(a, 0.5)}
 
-	res, err := searchService(m).Search(context.Background(), "  hund am strand ", 5)
+	res, err := searchService(m, config.Search{}).Search(context.Background(), "  hund am strand ", 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +331,7 @@ func TestSearchKeepsRankingSkipsOrphans(t *testing.T) {
 func TestSearchValidationAndUpstreamFailures(t *testing.T) {
 	t.Parallel()
 	m := newMem()
-	s := searchService(m)
+	s := searchService(m, config.Search{})
 	for name, tc := range map[string]struct {
 		q     string
 		limit int
@@ -412,20 +414,20 @@ func TestSearchCutsOffWeakHits(t *testing.T) {
 		return m
 	}
 	for name, tc := range map[string]struct {
-		opts []service.SearchOption
+		cfg  config.Search
 		want int
 	}{
-		"no cut-off shows everything":     {nil, 4},
-		"minimum score only":              {[]service.SearchOption{service.WithMinScore(0.07)}, 2},
-		"relative to the best hit only":   {[]service.SearchOption{service.WithRelativeScore(0.5)}, 2},
-		"both (0.6 x 0.12 = 0.072)":       {[]service.SearchOption{service.WithMinScore(0.07), service.WithRelativeScore(0.6)}, 2},
-		"stricter relative cut-off":       {[]service.SearchOption{service.WithRelativeScore(0.95)}, 1},
-		"best hit below the minimum":      {[]service.SearchOption{service.WithMinScore(0.2)}, 0},
-		"minimum can drop the whole tail": {[]service.SearchOption{service.WithMinScore(0.11)}, 2},
+		"no cut-off shows everything":     {config.Search{}, 4},
+		"minimum score only":              {config.Search{MinScore: 0.07}, 2},
+		"relative to the best hit only":   {config.Search{RelativeScore: 0.5}, 2},
+		"both (0.6 x 0.12 = 0.072)":       {config.Search{MinScore: 0.07, RelativeScore: 0.6}, 2},
+		"stricter relative cut-off":       {config.Search{RelativeScore: 0.95}, 1},
+		"best hit below the minimum":      {config.Search{MinScore: 0.2}, 0},
+		"minimum can drop the whole tail": {config.Search{MinScore: 0.11}, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			res, err := searchService(build(), tc.opts...).Search(context.Background(), "hund", 10)
+			res, err := searchService(build(), tc.cfg).Search(context.Background(), "hund", 10)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -439,7 +441,7 @@ func TestSearchCutsOffWeakHits(t *testing.T) {
 func TestSearchCachesQueryEmbeddings(t *testing.T) {
 	t.Parallel()
 	m := newMem()
-	s := searchService(m, service.WithQueryCache(2))
+	s := searchService(m, config.Search{CacheSize: 2})
 	ctx := context.Background()
 	for _, q := range []string{"a", "a", "b", "a", "c", "a"} {
 		if _, err := s.Search(ctx, q, 5); err != nil {
@@ -451,10 +453,10 @@ func TestSearchCachesQueryEmbeddings(t *testing.T) {
 		t.Fatalf("sidecar called %d times, want 3", got)
 	}
 	nocache := newMem()
-	if _, err := searchService(nocache).Search(ctx, "a", 5); err != nil {
+	if _, err := searchService(nocache, config.Search{}).Search(ctx, "a", 5); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := searchService(nocache).Search(ctx, "a", 5); err != nil {
+	if _, err := searchService(nocache, config.Search{}).Search(ctx, "a", 5); err != nil {
 		t.Fatal(err)
 	}
 	if got := nocache.embedCalls.Load(); got != 2 {
@@ -466,7 +468,7 @@ func TestSearchDoesNotCacheAFailedEmbedding(t *testing.T) {
 	t.Parallel()
 	m := newMem()
 	m.embedErr = errors.New("sidecar down")
-	s := searchService(m, service.WithQueryCache(4))
+	s := searchService(m, config.Search{CacheSize: 4})
 	for range 2 {
 		if _, err := s.Search(context.Background(), "x", 5); err == nil {
 			t.Fatal("want an error")
@@ -492,7 +494,7 @@ func TestSearchHidesImagesThatAreNotIndexed(t *testing.T) {
 	}
 	// a failed re-index leaves the old vector in the store; the image must not be found through it
 	m.hits = []domain.VectorHit{hit(failed, 0.9), hit(ok, 0.8), hit(pending, 0.7)}
-	res, err := searchService(m).Search(context.Background(), "hund", 10)
+	res, err := searchService(m, config.Search{}).Search(context.Background(), "hund", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +517,7 @@ func TestRelativeCutoffDoesNotDropEverythingWhenTheBestScoreIsNegative(t *testin
 		m.hits = append(m.hits, hit(id, score))
 	}
 	// 0.6 x -0.05 is -0.03, which is above the best hit itself: a naive floor would reject every result
-	res, err := searchService(m, service.WithRelativeScore(0.6)).Search(context.Background(), "hund", 10)
+	res, err := searchService(m, config.Search{RelativeScore: 0.6}).Search(context.Background(), "hund", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +530,7 @@ func TestUploadDoesNotLeaveAnObjectBehindWhenTheRecordCannotBeInserted(t *testin
 	t.Parallel()
 	m := newMem()
 	m.insertErr = errors.New("postgres: connection reset")
-	svc := service.NewImages(service.ImageDeps{Repo: m, Blobs: m, Queue: m, Log: logging.Nop()})
+	svc := imageService(m, 25<<20)
 	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...)
 	_, err := svc.Upload(context.Background(), service.UploadInput{
 		OwnerID: uuid.New(), Filename: "a.png", Size: int64(len(png)), Content: bytes.NewReader(png),

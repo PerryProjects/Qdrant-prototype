@@ -45,6 +45,8 @@ type Deps struct {
 	Hasher Hasher
 	Issuer *Issuer
 	Log    *zap.SugaredLogger
+	// Now is the time source; nil means time.Now (tests pass their own clock).
+	Now func() time.Time
 }
 
 // Service implements sign-in, refresh-token rotation and user creation.
@@ -55,15 +57,6 @@ type Service struct {
 	now        func() time.Time
 	dummyHash  string // verified for unknown users so response time does not reveal which e-mails exist
 }
-
-// ServiceOption configures NewService.
-type ServiceOption func(*Service)
-
-// WithRefreshTTL sets the lifetime of refresh tokens (default 7 days).
-func WithRefreshTTL(d time.Duration) ServiceOption { return func(s *Service) { s.refreshTTL = d } }
-
-// WithServiceClock replaces the time source (for tests).
-func WithServiceClock(now func() time.Time) ServiceOption { return func(s *Service) { s.now = now } }
 
 const (
 	minPasswordLen = 10
@@ -88,11 +81,11 @@ var (
 	)
 )
 
-// NewService creates the service.
-func NewService(deps Deps, opts ...ServiceOption) (*Service, error) {
-	s := &Service{Deps: deps, refreshTTL: 7 * 24 * time.Hour, now: time.Now}
-	for _, o := range opts {
-		o(s)
+// NewService creates the service; refresh tokens live for refreshTTL.
+func NewService(deps Deps, refreshTTL time.Duration) (*Service, error) {
+	s := &Service{Deps: deps, refreshTTL: refreshTTL, now: deps.Now}
+	if s.now == nil {
+		s.now = time.Now
 	}
 	h, err := deps.Hasher.Hash("not-a-real-password")
 	if err != nil {

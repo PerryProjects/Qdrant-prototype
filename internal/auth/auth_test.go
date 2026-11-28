@@ -14,16 +14,32 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/perryprojects/qdrant-prototype/internal/auth"
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
 )
 
 func secret() []byte { return []byte(strings.Repeat("s3cr3t-", 6)) } // 42 bytes
 
+// issuer builds an Issuer from the default settings with the test secret and clock; change adjusts the settings.
+func issuer(t *testing.T, now func() time.Time, change func(*config.Auth)) *auth.Issuer {
+	t.Helper()
+	cfg := config.Default().Auth
+	cfg.JWTSecret = string(secret())
+	if change != nil {
+		change(&cfg)
+	}
+	iss, err := auth.NewIssuer(cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return iss
+}
+
 // ---- Hasher -------------------------------------------------------------------------------
 
 func fastHasher() *auth.Argon2id {
-	return auth.NewArgon2id(auth.WithMemoryKiB(64), auth.WithIterations(1), auth.WithParallelism(1))
+	return &auth.Argon2id{MemoryKiB: 64, Iterations: 1, Parallelism: 1}
 }
 
 func TestArgon2idRoundTrip(t *testing.T) {
@@ -87,10 +103,7 @@ func testUser() domain.User {
 func TestIssuerRoundTrip(t *testing.T) {
 	t.Parallel()
 	clk := newClock()
-	iss, err := auth.NewIssuer(secret(), auth.WithClock(clk.Now), auth.WithAccessTTL(time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
+	iss := issuer(t, clk.Now, func(c *config.Auth) { c.AccessTTL = time.Minute })
 	u := testUser()
 	tok, exp, err := iss.Issue(u)
 	if err != nil || !exp.Equal(clk.Now().Add(time.Minute)) {
@@ -109,14 +122,14 @@ func TestIssuerRoundTrip(t *testing.T) {
 func TestIssuerRejectsBadTokens(t *testing.T) {
 	t.Parallel()
 	clk := newClock()
-	iss, _ := auth.NewIssuer(secret(), auth.WithClock(clk.Now), auth.WithAccessTTL(time.Minute))
+	iss := issuer(t, clk.Now, func(c *config.Auth) { c.AccessTTL = time.Minute })
 	good, _, _ := iss.Issue(testUser())
 
-	other, _ := auth.NewIssuer([]byte(strings.Repeat("x", 40)), auth.WithClock(clk.Now))
+	other := issuer(t, clk.Now, func(c *config.Auth) { c.JWTSecret = strings.Repeat("x", 40) })
 	otherSig, _, _ := other.Issue(testUser())
-	wrongIss, _ := auth.NewIssuer(secret(), auth.WithClock(clk.Now), auth.WithIssuer("evil"))
+	wrongIss := issuer(t, clk.Now, func(c *config.Auth) { c.Issuer = "evil" })
 	wrongIssTok, _, _ := wrongIss.Issue(testUser())
-	wrongAud, _ := auth.NewIssuer(secret(), auth.WithClock(clk.Now), auth.WithAudience("other-app"))
+	wrongAud := issuer(t, clk.Now, func(c *config.Auth) { c.Audience = "other-app" })
 	wrongAudTok, _, _ := wrongAud.Issue(testUser())
 
 	mk := func(method jwt.SigningMethod, key any, c jwt.Claims) string {
@@ -187,7 +200,7 @@ func TestIssuerRejectsBadTokens(t *testing.T) {
 
 func TestIssuerRequiresStrongSecret(t *testing.T) {
 	t.Parallel()
-	if _, err := auth.NewIssuer([]byte("short")); err == nil {
+	if _, err := auth.NewIssuer(config.Auth{JWTSecret: "short"}, nil); err == nil {
 		t.Fatal("short secrets must be rejected")
 	}
 }
@@ -344,14 +357,11 @@ func newFixture(t *testing.T) *fixture {
 		tokens: &memTokens{byID: map[uuid.UUID]*domain.RefreshToken{}, clk: clk},
 	}
 	f.hasher = &countingHasher{Hasher: fastHasher()}
-	iss, err := auth.NewIssuer(secret(), auth.WithClock(clk.Now), auth.WithAccessTTL(15*time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
-	opts := []auth.ServiceOption{auth.WithServiceClock(clk.Now), auth.WithRefreshTTL(24 * time.Hour)}
+	iss := issuer(t, clk.Now, func(c *config.Auth) { c.AccessTTL = 15 * time.Minute })
+	var err error
 	f.svc, err = auth.NewService(
-		auth.Deps{Users: f.users, Tokens: f.tokens, Hasher: f.hasher, Issuer: iss, Log: logging.Nop()},
-		opts...)
+		auth.Deps{Users: f.users, Tokens: f.tokens, Hasher: f.hasher, Issuer: iss, Log: logging.Nop(), Now: clk.Now},
+		24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/service"
 )
@@ -33,7 +34,7 @@ func TestRefineMovesTheQueryTowardsLikedAndAwayFromUnlikedImages(t *testing.T) {
 	} // not unit length: they are normalised
 	indexed(m, liked)
 
-	res, err := searchService(m).Refine(context.Background(), "hund", 5, service.Refinement{
+	res, err := searchService(m, config.Search{}).Refine(context.Background(), "hund", 5, service.Refinement{
 		Like: []uuid.UUID{liked}, Unlike: []uuid.UUID{unliked},
 	})
 	if err != nil || res.Query != "hund" {
@@ -50,6 +51,7 @@ func TestRefineIgnoresImagesThatAreNotInTheIndex(t *testing.T) {
 	m := newMem()
 	res, err := searchService(
 		m,
+		config.Search{},
 	).Refine(context.Background(), "hund", 5, service.Refinement{Like: []uuid.UUID{uuid.New()}})
 	if err != nil || len(res.Hits) != 0 {
 		t.Fatalf("%+v %v", res, err)
@@ -71,12 +73,12 @@ func TestRefinedSearchUsesOnlyTheRelativeCutoff(t *testing.T) {
 		m.stored = map[string][]float32{liked.String(): {0, 1}}
 		return m
 	}
-	opts := []service.SearchOption{service.WithMinScore(0.07), service.WithRelativeScore(0.5)}
-	plain, err := searchService(build(), opts...).Search(context.Background(), "hund", 5)
+	opts := config.Search{MinScore: 0.07, RelativeScore: 0.5}
+	plain, err := searchService(build(), opts).Search(context.Background(), "hund", 5)
 	if err != nil || len(plain.Hits) != 0 {
 		t.Fatalf("a plain search applies the minimum score: %+v %v", plain, err)
 	}
-	refined, err := searchService(build(), opts...).Refine(context.Background(), "hund", 5,
+	refined, err := searchService(build(), opts).Refine(context.Background(), "hund", 5,
 		service.Refinement{Like: []uuid.UUID{liked}})
 	if err != nil || len(refined.Hits) != 2 {
 		t.Fatalf("a refined search must not apply it: %+v %v", refined, err)
@@ -90,7 +92,7 @@ func TestRefineRejectsTooMuchFeedback(t *testing.T) {
 		many = append(many, uuid.New())
 	}
 	for name, ref := range map[string]service.Refinement{"like": {Like: many}, "unlike": {Unlike: many}} {
-		_, err := searchService(newMem()).Refine(context.Background(), "hund", 5, ref)
+		_, err := searchService(newMem(), config.Search{}).Refine(context.Background(), "hund", 5, ref)
 		var de *domain.Error
 		if !errors.As(err, &de) || de.Kind != domain.KindInvalid {
 			t.Errorf("%s: %v", name, err)
@@ -108,8 +110,7 @@ func TestSimilarRecommendsFromTheStoredVectorWithoutACutoff(t *testing.T) {
 
 	res, err := searchService(
 		m,
-		service.WithMinScore(0.5),
-		service.WithRelativeScore(0.9),
+		config.Search{MinScore: 0.5, RelativeScore: 0.9},
 	).Similar(context.Background(), self, 7)
 	if err != nil || len(res.Hits) != 1 || res.Hits[0].ID != other || res.Query != self.String() {
 		t.Fatalf("%+v %v", res, err)
@@ -124,7 +125,7 @@ func TestSimilarNeedsAnIndexedImageAndAValidLimit(t *testing.T) {
 	m := newMem()
 	pending := uuid.New()
 	m.rows[pending] = domain.Image{ID: pending, Status: domain.StatusPending}
-	s := searchService(m)
+	s := searchService(m, config.Search{})
 	for name, id := range map[string]uuid.UUID{"unknown": uuid.New(), "not indexed": pending} {
 		_, err := s.Similar(context.Background(), id, 5)
 		var de *domain.Error

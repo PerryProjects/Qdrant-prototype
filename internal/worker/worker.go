@@ -46,36 +46,22 @@ type Deps struct {
 }
 
 const (
-	defaultMaxAttempts   = 5
-	defaultFetchParallel = 4
-	maxImageBytes        = 50 << 20
+	fetchParallel = 4 // concurrent S3 downloads within a batch
+	maxImageBytes = 50 << 20
 )
 
 // Indexer processes batches of indexing jobs.
 type Indexer struct {
 	Deps
 
-	model         string
-	maxAttempts   int
-	fetchParallel int
+	model       string
+	maxAttempts int
 }
 
-// Option configures New.
-type Option func(*Indexer)
-
-// WithMaxAttempts sets how often a job is tried before it is given up (default 5).
-func WithMaxAttempts(n int) Option { return func(ix *Indexer) { ix.maxAttempts = n } }
-
-// WithFetchParallel bounds concurrent S3 downloads within a batch (default 4).
-func WithFetchParallel(n int) Option { return func(ix *Indexer) { ix.fetchParallel = n } }
-
-// New creates an Indexer for vectors of the given model (as reported by the sidecar at startup).
-func New(deps Deps, model string, opts ...Option) *Indexer {
-	ix := &Indexer{Deps: deps, model: model, maxAttempts: defaultMaxAttempts, fetchParallel: defaultFetchParallel}
-	for _, o := range opts {
-		o(ix)
-	}
-	return ix
+// New creates an Indexer for vectors of the given model (as reported by the sidecar at startup). A job is given
+// up after maxAttempts tries.
+func New(deps Deps, model string, maxAttempts int) *Indexer {
+	return &Indexer{Deps: deps, model: model, maxAttempts: maxAttempts}
 }
 
 var errSkip = errors.New("already indexed with current model")
@@ -185,7 +171,7 @@ func (ix *Indexer) load(ctx context.Context, slots []*slot) {
 }
 
 func (ix *Indexer) fetch(ctx context.Context, slots []*slot) {
-	sem := make(chan struct{}, max(ix.fetchParallel, 1))
+	sem := make(chan struct{}, fetchParallel)
 	var wg sync.WaitGroup
 	for _, s := range slots {
 		if !s.active() {

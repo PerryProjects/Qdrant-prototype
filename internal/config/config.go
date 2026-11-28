@@ -216,10 +216,10 @@ func validURL(s string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-// PublicS3Endpoint returns the endpoint to use in presigned URLs.
-func (c *Config) PublicS3Endpoint() (string, bool) {
-	if strings.TrimSpace(c.S3.PublicEndpoint) == "" {
-		return c.S3.Endpoint, c.S3.UseSSL
+// Public returns the endpoint to use in presigned URLs and whether it speaks TLS.
+func (s S3) Public() (string, bool) {
+	if strings.TrimSpace(s.PublicEndpoint) == "" {
+		return s.Endpoint, s.UseSSL
 	}
-	return c.S3.PublicEndpoint, c.S3.PublicUseSSL
+	return s.PublicEndpoint, s.PublicUseSSL
 }

@@ -36,49 +36,35 @@ type Hasher interface {
 
 // Argon2id implements Hasher with argon2id and PHC-formatted output
 // ($argon2id$v=19$m=…,t=…,p=…$salt$hash). Parameters are stored with each hash, so they can be raised
-// later without invalidating existing hashes.
+// later without invalidating existing hashes. Use NewArgon2id; tests build cheaper ones directly.
 type Argon2id struct {
-	memoryKiB uint32
-	time      uint32
-	threads   uint8
-	saltLen   int
-	keyLen    uint32
+	MemoryKiB   uint32
+	Iterations  uint32
+	Parallelism uint8
 }
-
-// Argon2Option configures NewArgon2id.
-type Argon2Option func(*Argon2id)
-
-// WithMemoryKiB sets the memory cost (default 64 MiB).
-func WithMemoryKiB(k uint32) Argon2Option { return func(a *Argon2id) { a.memoryKiB = k } }
-
-// WithIterations sets the time cost (default 2).
-func WithIterations(t uint32) Argon2Option { return func(a *Argon2id) { a.time = t } }
-
-// WithParallelism sets the number of lanes (default 2).
-func WithParallelism(p uint8) Argon2Option { return func(a *Argon2id) { a.threads = p } }
 
 // NewArgon2id returns a hasher with defaults in line with current OWASP guidance (at least
 // 19 MiB / t=2 / p=1), chosen somewhat stronger.
-func NewArgon2id(opts ...Argon2Option) *Argon2id {
-	a := &Argon2id{
-		memoryKiB: defaultMemoryKiB, time: defaultIterations, threads: defaultParallelism,
-		saltLen: defaultSaltLen, keyLen: defaultKeyLen,
-	}
-	for _, o := range opts {
-		o(a)
-	}
-	return a
+func NewArgon2id() *Argon2id {
+	return &Argon2id{MemoryKiB: defaultMemoryKiB, Iterations: defaultIterations, Parallelism: defaultParallelism}
 }
 
 func (a *Argon2id) Hash(password string) (string, error) {
-	salt := make([]byte, a.saltLen)
+	salt := make([]byte, defaultSaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("auth: salt: %w", err)
 	}
-	key := argon2.IDKey([]byte(password), salt, a.time, a.memoryKiB, a.threads, a.keyLen)
+	key := argon2.IDKey([]byte(password), salt, a.Iterations, a.MemoryKiB, a.Parallelism, defaultKeyLen)
 	b64 := base64.RawStdEncoding
-	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
-		argon2.Version, a.memoryKiB, a.time, a.threads, b64.EncodeToString(salt), b64.EncodeToString(key)), nil
+	return fmt.Sprintf(
+		"$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
+		argon2.Version,
+		a.MemoryKiB,
+		a.Iterations,
+		a.Parallelism,
+		b64.EncodeToString(salt),
+		b64.EncodeToString(key),
+	), nil
 }
 
 var errBadHash = errors.New("auth: malformed password hash")
