@@ -65,8 +65,8 @@ imgsearch user create --email … [--role user|admin] [--password-stdin]
 == Demo
 
 Recorded with the real binary, SigLIP 2 Base (224 px, CPU), a Qdrant Cloud cluster (Qdrant 1.20.2), Postgres 19,
-RabbitMQ and MinIO. The 19 photos are in `docs/demo-images/` (Wikimedia Commons; authors and licences in
-`docs/demo-images/CREDITS.adoc`). The UI is in German.
+RabbitMQ and MinIO. The 73 photos are in `docs/demo-images/` (Wikimedia Commons, at most 720 px; authors and licences
+in `docs/demo-images/CREDITS.adoc`). The first two recordings use 19 of them, the third all 73. The UI is in German.
 
 .Sign in, upload 19 photos, watch the status change to "indexiert", browse the library
 image::docs/img/ui-upload.gif[Upload and indexing,800]
@@ -74,11 +74,15 @@ image::docs/img/ui-upload.gif[Upload and indexing,800]
 .Text search in German and English: "ein Hund am Strand", "red sport car", "Werkzeug", and "Elefant" (nothing in the library matches)
 image::docs/img/ui-search.gif[Text search,800]
 
+.A larger library: scroll and page through 73 photos, search across all of them, and the admin page
+image::docs/img/ui-library.gif[Library, search and admin,760]
+
 .CLI: create a user, register existing S3 objects and queue them for indexing (typing is simulated, output is real)
 image::docs/img/cli.gif[CLI,800]
 
 The recordings are reproducible with `scripts/demo/` (`fetch-images.py`, `record.cjs`, `to-gif.sh`, `cli-gif.py`; they
-need Playwright, ffmpeg and Pillow).
+need Playwright, ffmpeg and Pillow). Very abstract queries ("something sweet to eat") can score below the cut-off and
+return little or nothing; lower `search.min_score` if that is more useful than a tight list for your library.
 
 == Layout
 

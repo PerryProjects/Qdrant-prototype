@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-// Records the demo videos of the web UI (login, upload, search) with Playwright. Needs a running stack
-// with an empty library, e.g. the Compose stack or `bin/imgsearch serve` + `worker`.
+// Records the demo videos of the web UI (login, upload, search, library) with Playwright. Needs a running
+// stack, e.g. the Compose stack or `bin/imgsearch serve` + `worker`. The upload scenario wants an empty
+// library; the library scenario wants a filled one (about 70 photos: more than two pages).
 //
 //   BASE=http://localhost:8080 EMAIL=admin@example.com PASSWORD=… IMAGES=docs/demo-images OUT=./demo-videos \
 //     node scripts/demo/record.cjs
 //
-// Output: OUT/upload.webm and OUT/search.webm. Convert them to GIFs with scripts/demo/to-gif.sh.
+// SCENARIOS=upload,search (default) or library selects what is recorded; each writes OUT/<name>.webm. Convert
+// them to GIFs with scripts/demo/to-gif.sh. ONLY is a regular expression for the file names the upload scenario
+// uses; the upload and search recordings in the README used the first 19 photos:
+//   ONLY='^(dog-|car-|tool-|beach-1|bicycle-1|cat-1|food-pizza|mountain-lake|sailboat-1)'
 const { chromium } = require('playwright')
 const fs = require('fs')
 const path = require('path')
@@ -77,7 +81,7 @@ async function upload(page) {
   await page.waitForTimeout(800)
   const files = fs
     .readdirSync(IMAGES)
-    .filter((f) => /\.(jpe?g|png|webp|gif)$/i.test(f))
+    .filter((f) => /\.(jpe?g|png|webp|gif)$/i.test(f) && new RegExp(process.env.ONLY || '').test(f))
     .sort()
     .map((f) => path.join(IMAGES, f))
   await page.setInputFiles('#files', files)
@@ -91,6 +95,51 @@ async function upload(page) {
   await click(page, page.locator('nav a', { hasText: 'Bibliothek' }))
   await page.waitForSelector('.grid li')
   await page.waitForTimeout(2200)
+}
+
+async function library(page) {
+  await page.goto(BASE + '/library')
+  await page.waitForSelector('.grid li')
+  await page.waitForTimeout(1000)
+  // scroll through the first page, then load the next ones
+  for (let i = 0; i < 3; i++) {
+    await page.mouse.wheel(0, 420)
+    await page.waitForTimeout(500)
+  }
+  for (let more = 0; more < 2; more++) {
+    const button = page.locator('button:has-text("Mehr laden")')
+    if (!(await button.count())) break
+    await button.scrollIntoViewIfNeeded()
+    const before = await page.locator('.grid li').count()
+    await click(page, button)
+    await page.waitForFunction((n) => document.querySelectorAll('.grid li').length > n, before)
+    await page.waitForTimeout(600)
+    await page.mouse.wheel(0, 500)
+    await page.waitForTimeout(600)
+  }
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'smooth' }))
+  await page.waitForTimeout(700)
+  // search across the whole library
+  await click(page, page.locator('nav a', { hasText: 'Suche' }))
+  await page.waitForSelector('#q')
+  for (const q of ['Raubvogel', 'a musical instrument', 'something that flies', 'Sonnenuntergang']) {
+    await page.fill('#q', '')
+    await type(page, '#q', q)
+    await click(page, page.locator('button:has-text("Suchen")'))
+    await page.waitForURL((u) => u.searchParams.get('q') === q)
+    await page.waitForFunction(() => {
+      const p = document.querySelector('.status p')
+      return p && !/Suche läuft/.test(p.textContent)
+    })
+    await page.waitForTimeout(1700)
+  }
+  // the admin page: how many images are indexed, and a re-index of what is missing (nothing)
+  await click(page, page.locator('nav a', { hasText: 'Admin' }))
+  await page.waitForSelector('.stats')
+  await page.waitForTimeout(1100)
+  await click(page, page.locator('button:has-text("Nicht indexierte neu indexieren")'))
+  await page.waitForSelector('.status p:has-text("eingeplant")')
+  await page.waitForTimeout(1500)
 }
 
 async function search(page) {
@@ -115,14 +164,16 @@ async function search(page) {
 ;(async () => {
   fs.mkdirSync(OUT, { recursive: true })
   const browser = await chromium.launch()
-  await scenario(browser, 'upload', upload)
-  // sign in once without recording, so the search video starts on the search page
+  const wanted = (process.env.SCENARIOS || 'upload,search').split(',')
+  if (wanted.includes('upload')) await scenario(browser, 'upload', upload)
+  // sign in once without recording, so the other videos start inside the app
   const state = path.join(OUT, 'state.json')
   const ctx = await browser.newContext({ viewport: SIZE })
   await login(await ctx.newPage())
   await ctx.storageState({ path: state })
   await ctx.close()
-  await scenario(browser, 'search', search, state)
+  if (wanted.includes('search')) await scenario(browser, 'search', search, state)
+  if (wanted.includes('library')) await scenario(browser, 'library', library, state)
   fs.rmSync(state)
   await browser.close()
 })().catch((e) => {

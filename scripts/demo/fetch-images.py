@@ -6,7 +6,7 @@
 TOPICS.json is a list of [file prefix, search text, count] and replaces the built-in demo topics.
 
 Only files under Public Domain, CC0 or CC BY (any version, no ShareAlike) are used. Every picture is
-downscaled by Wikimedia (960 px wide). Because search order can change, review the result before committing it
+served by Wikimedia (960 px wide); shrink them before committing, e.g. `mogrify -resize "720x720>" -quality 82`. Because search order can change, review the result before committing it
 (photos of identifiable people are not wanted) and use SKIP below to replace a picture.
 """
 import html
@@ -42,6 +42,8 @@ TOPICS = [
 # file titles (as on Commons) to skip when a pick was reviewed and rejected
 SKIP = {"File:Two women in the back of a pickup truck on a rural road.jpg"}  # shows identifiable people
 ALLOWED = re.compile(r"^(CC0|Public domain|PD[ -]|CC BY(?! ?-?SA)[ -]?\d)", re.I)
+# Public-domain hits are often artworks; the demo wants photographs.
+ARTWORK = re.compile(r"painting|drawing|etching|engraving|illustration|lithograph|woodcut|poster|still life|chronophoto", re.I)
 
 
 def get(url):
@@ -82,12 +84,29 @@ def plain(s):
     return html.unescape(re.sub(r"<[^>]+>", "", s or "")).strip()
 
 
+def read_credits(path):
+    """The rows of an existing CREDITS.adoc as {file: [title cell, author cell, licence cell]}, so that fetching
+    more pictures into the same directory keeps the credits of the earlier ones."""
+    if not path.exists():
+        return {}
+    rows, cells = {}, []
+    for line in path.read_text().splitlines():
+        if line.startswith("| `"):
+            cells = [line]
+        elif cells and line.startswith("| "):
+            cells.append(line)
+        if len(cells) == 4:
+            rows[cells[0][3:-1]] = [c[2:] for c in cells[1:]]
+            cells = []
+    return rows
+
+
 def main(out, topics=None):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     cache = out / ".cache"
     cache.mkdir(exist_ok=True)
-    credits = []
+    rows = read_credits(out / "CREDITS.adoc")
     used = set()
     for prefix, text, count in topics or TOPICS:
         picked = 0
@@ -96,8 +115,9 @@ def main(out, topics=None):
             meta = info.get("extmetadata", {})
             lic = plain(meta.get("LicenseShortName", {}).get("value"))
             title = page["title"]
+            categories = plain(meta.get("Categories", {}).get("value"))
             if (info.get("mime") != "image/jpeg" or info.get("width", 0) < 1000 or title in SKIP or title in used
-                    or not ALLOWED.match(lic) or "thumburl" not in info):
+                    or not ALLOWED.match(lic) or "thumburl" not in info or ARTWORK.search(categories + " " + title)):
                 continue
             picked += 1
             used.add(title)
@@ -105,9 +125,10 @@ def main(out, topics=None):
             if not (out / name).exists():
                 (out / name).write_bytes(get(info["thumburl"]))
                 time.sleep(2)
-            credits.append((name, plain(meta.get("ObjectName", {}).get("value")) or title,
-                            plain(meta.get("Artist", {}).get("value")), lic,
-                            meta.get("LicenseUrl", {}).get("value", ""), info.get("descriptionurl", "")))
+            lic_url, src = meta.get("LicenseUrl", {}).get("value", ""), info.get("descriptionurl", "")
+            shown = plain(meta.get("ObjectName", {}).get("value")) or title
+            rows[name] = [f"{src}[{shown.replace(']', ')')}]", plain(meta.get("Artist", {}).get("value")).replace("|", "/"),
+                          f"{lic_url}[{lic}]" if lic_url else lic]
             print(name, "|", lic, "|", title)
             if picked == count:
                 break
@@ -115,15 +136,15 @@ def main(out, topics=None):
             print(f"WARNING: only {picked}/{count} usable pictures for {text!r}", file=sys.stderr)
         time.sleep(2)
     lines = ["= Image credits", "",
-             "The demo photos come from Wikimedia Commons (downscaled to 960 px width by Wikimedia). Each file is listed with its",
+             "The demo photos come from Wikimedia Commons (scaled down to at most 720 px, as served by Wikimedia and resized again). Each file is listed with its",
              "author and licence; follow the links for the original and the licence text.", "",
              "[cols=\"2,3,3,2\"]", "|===", "| File | Title and source | Author | Licence"]
-    for name, title, artist, lic, lic_url, src in credits:
-        lic_cell = f"{lic_url}[{lic}]" if lic_url else lic
-        lines += ["", f"| `{name}`", f"| {src}[{title.replace(']', ')')}]", f"| {artist.replace('|', '/')}", f"| {lic_cell}"]
+    listed = sorted(n for n in rows if (out / n).exists())  # pictures deleted after review drop out
+    for name in listed:
+        lines += ["", f"| `{name}`", *(f"| {cell}" for cell in rows[name])]
     lines += ["|==="]
     (out / "CREDITS.adoc").write_text("\n".join(lines) + "\n")
-    print("wrote", out / "CREDITS.adoc", f"({len(credits)} pictures)")
+    print("wrote", out / "CREDITS.adoc", f"({len(listed)} pictures)")
 
 
 if __name__ == "__main__":
