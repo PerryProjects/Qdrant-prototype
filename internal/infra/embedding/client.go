@@ -36,6 +36,10 @@ const (
 // Retrying will not help.
 var ErrInvalidInput = errors.New("embedding: invalid input")
 
+// ErrUnavailable marks a sidecar that cannot take the call right now (down, overloaded, timed out). Callers
+// that process queued work should wait and try again without blaming the individual item.
+var ErrUnavailable = errors.New("embedding: sidecar unavailable")
+
 const (
 	defaultMaxItems = 64
 	defaultMaxBytes = 64 << 20 // conservative: the sidecar's default request limit is 128 MiB
@@ -263,6 +267,10 @@ func wrap(err error) error {
 	}
 	if st.Code() == codes.InvalidArgument {
 		return fmt.Errorf("%w: %s", ErrInvalidInput, st.Message())
+	}
+	switch st.Code() { //nolint:exhaustive // every other code is an ordinary failure of this call
+	case codes.Unavailable, codes.ResourceExhausted, codes.DeadlineExceeded, codes.Canceled, codes.Aborted:
+		return fmt.Errorf("%w: sidecar returned %s: %s", ErrUnavailable, st.Code(), st.Message())
 	}
 	return fmt.Errorf("embedding: sidecar returned %s: %s", st.Code(), st.Message())
 }

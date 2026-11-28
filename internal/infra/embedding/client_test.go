@@ -153,6 +153,13 @@ func TestErrorClassification(t *testing.T) {
 			t.Errorf("%s must be a transient error, got %v", in, err)
 		}
 	}
+	// A full queue means "try later" for the queued work; an internal error is just a failed call.
+	if _, err := c.EmbedImage(ctx, []byte("busy")); !errors.Is(err, embedding.ErrUnavailable) {
+		t.Errorf("a full queue must read as unavailable, got %v", err)
+	}
+	if _, err := c.EmbedImage(ctx, []byte("boom")); errors.Is(err, embedding.ErrUnavailable) {
+		t.Errorf("an internal error is not an outage, got %v", err)
+	}
 	if _, err := c.EmbedImage(ctx, []byte("short")); err == nil || errors.Is(err, embedding.ErrInvalidInput) {
 		t.Errorf("wrong-length vector must be rejected as a (transient) protocol error, got %v", err)
 	}
@@ -171,6 +178,8 @@ func TestUnreachableSidecar(t *testing.T) {
 	defer c.Close()
 	if _, err = c.EmbedText(context.Background(), "x"); err == nil || errors.Is(err, embedding.ErrInvalidInput) {
 		t.Fatalf("connection failure must be transient, got %v", err)
+	} else if !errors.Is(err, embedding.ErrUnavailable) {
+		t.Fatalf("an unreachable sidecar is an outage, got %v", err)
 	}
 }
 

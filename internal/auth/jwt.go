@@ -75,9 +75,6 @@ func NewIssuer(secret []byte, opts ...IssuerOption) (*Issuer, error) {
 	return i, nil
 }
 
-// AccessTTL returns the lifetime of issued tokens.
-func (i *Issuer) AccessTTL() time.Duration { return i.ttl }
-
 // Issue creates a signed access token for the user.
 func (i *Issuer) Issue(u domain.User) (string, time.Time, error) {
 	now := i.now()

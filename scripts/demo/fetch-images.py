@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Downloads demo photos from the Wikimedia Commons API and writes a CREDITS.adoc next to them.
 
-    python3 scripts/demo/fetch-images.py OUTPUT_DIR
+    python3 scripts/demo/fetch-images.py OUTPUT_DIR [TOPICS.json]
+
+TOPICS.json is a list of [file prefix, search text, count] and replaces the built-in demo topics.
 
 Only files under Public Domain, CC0 or CC BY (any version, no ShareAlike) are used. Every picture is
 downscaled by Wikimedia (960 px wide). Because search order can change, review the result before committing it
@@ -80,14 +82,14 @@ def plain(s):
     return html.unescape(re.sub(r"<[^>]+>", "", s or "")).strip()
 
 
-def main(out):
+def main(out, topics=None):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     cache = out / ".cache"
     cache.mkdir(exist_ok=True)
     credits = []
     used = set()
-    for prefix, text, count in TOPICS:
+    for prefix, text, count in topics or TOPICS:
         picked = 0
         for page in search(text, cache):
             info = page["imageinfo"][0]
@@ -125,4 +127,4 @@ def main(out):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], json.loads(Path(sys.argv[2]).read_text()) if len(sys.argv) > 2 else None)

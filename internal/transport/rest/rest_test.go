@@ -455,12 +455,21 @@ func TestLoginIsRateLimitedPerIP(t *testing.T) {
 	if c := attempt("203.0.113.6"); c != 401 {
 		t.Fatalf("another client must not be affected, got %d", c)
 	}
-	// refresh counts against the same budget as login
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
-	req.RemoteAddr = "203.0.113.5:99"
-	rec := httptest.NewRecorder()
-	h.srv.Handler().ServeHTTP(rec, req)
-	wantError(t, rec, 429, "rate_limited")
+	// refresh has its own, larger budget: an exhausted login budget does not lock it, but it is limited too
+	refresh := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+		req.RemoteAddr = "203.0.113.5:99"
+		rec := httptest.NewRecorder()
+		h.srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := refresh(); rec.Code == 429 {
+		t.Fatalf("refresh must not share the login budget: %s", rec.Body)
+	}
+	for range 29 { // 10 x 3 = 30 refreshes per minute
+		refresh()
+	}
+	wantError(t, refresh(), 429, "rate_limited")
 
 	// a broken limiter fails the request instead of silently disabling the protection
 	h.limit.err = errors.New("db down")
@@ -880,5 +889,37 @@ func TestOpenAPIIsServedPublicly(t *testing.T) {
 	spec := decode[map[string]any](t, rec)
 	if spec["swagger"] != "2.0" || spec["paths"] == nil || spec["securityDefinitions"] == nil {
 		t.Fatalf("not an API description: %v", spec)
+	}
+}
+
+func TestOnlyConfiguredProxiesAreTrusted(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, rest.WithLoginRateLimit(2), rest.WithTrustedProxies("10.0.0.0/8"))
+	login := func(remote, forwarded string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+			jsonBody(map[string]string{"email": "user@example.com", "password": "wrong-password"}))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", forwarded)
+		req.RemoteAddr = remote + ":1234"
+		rec := httptest.NewRecorder()
+		h.srv.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	// A private address that is NOT a configured proxy cannot choose the client IP: rotating the header
+	// does not escape the limit.
+	for i, fake := range []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"} {
+		want := http.StatusUnauthorized
+		if i >= 2 {
+			want = http.StatusTooManyRequests
+		}
+		if got := login("192.168.1.9", fake); got != want {
+			t.Fatalf("untrusted peer, attempt %d: got %d, want %d", i+1, got, want)
+		}
+	}
+	// The configured proxy is believed: different client IPs get separate budgets.
+	for _, client := range []string{"198.51.100.11", "198.51.100.12", "198.51.100.13"} {
+		if got := login("10.1.2.3", client); got != http.StatusUnauthorized {
+			t.Fatalf("client %s behind the trusted proxy: got %d", client, got)
+		}
 	}
 }

@@ -39,16 +39,16 @@ func runEnv(t *testing.T, env map[string]string, args ...string) (string, error)
 	return out.String(), err
 }
 
+//nolint:paralleltest // run sets environment variables with t.Setenv
 func TestVersionNeedsNoConfiguration(t *testing.T) {
-	t.Parallel()
 	out, err := run(t, "version")
 	if err != nil || strings.TrimSpace(out) != "1.2.3" {
 		t.Fatalf("%q %v", out, err)
 	}
 }
 
+//nolint:paralleltest // run sets environment variables with t.Setenv
 func TestHelpListsTheCommands(t *testing.T) {
-	t.Parallel()
 	out, err := run(t, "--help")
 	if err != nil {
 		t.Fatal(err)
@@ -60,8 +60,8 @@ func TestHelpListsTheCommands(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // run sets environment variables with t.Setenv
 func TestCommandsReportAllMissingSettings(t *testing.T) {
-	t.Parallel()
 	_, err := run(t, "serve")
 	if err == nil {
 		t.Fatal("serve without configuration must fail")

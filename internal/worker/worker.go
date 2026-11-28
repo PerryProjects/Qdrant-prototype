@@ -87,6 +87,16 @@ type permanentError struct{ error }
 
 func (p permanentError) Unwrap() error { return p.error }
 
+// errModelChanged: the sidecar now serves another model than the one this worker was started for.
+var errModelChanged = errors.New("sidecar model changed")
+
+// isOutage reports whether a dependency is down or changed underneath the worker. Such jobs wait and are
+// retried without using up attempts: the job is fine, so it must not end up as "failed".
+func isOutage(err error) bool {
+	return errors.Is(err, embedding.ErrUnavailable) || errors.Is(err, qdrant.ErrUnavailable) ||
+		errors.Is(err, errModelChanged)
+}
+
 func isPermanent(err error) bool {
 	return errors.Is(err, embedding.ErrInvalidInput) || errors.Is(err, s3.ErrNotFound) ||
 		errors.As(err, new(permanentError))
@@ -224,7 +234,8 @@ func (ix *Indexer) embed(ctx context.Context, slots []*slot) {
 	if batch.Model != ix.model {
 		// The sidecar was swapped under us. Writing these vectors would mix models in one collection.
 		swapped := fmt.Errorf(
-			"sidecar now serves model %q but the worker was started for %q; restart the worker",
+			"%w: it now serves %q but the worker was started for %q; restart the worker",
+			errModelChanged,
 			batch.Model,
 			ix.model,
 		)
@@ -287,11 +298,18 @@ func (ix *Indexer) outcome(ctx context.Context, s *slot) rabbitmq.Outcome {
 		return rabbitmq.Done
 	case isPermanent(err):
 		log.Errorw("permanent failure", "err", err)
-		ix.recordFailure(ctx, s.item.Job.ImageID, err)
+		ix.recordFailure(ctx, s.item.Job.ImageID, permanentMessage(err))
 		return rabbitmq.Dead
+	case isOutage(err):
+		log.Warnw("dependency unavailable, deferring without using an attempt", "err", err)
+		return rabbitmq.Defer
 	case s.item.Attempt >= ix.maxAttempts:
 		log.Errorw("giving up after max attempts", "err", err)
-		ix.recordFailure(ctx, s.item.Job.ImageID, fmt.Errorf("giving up after %d attempts: %w", s.item.Attempt, err))
+		ix.recordFailure(
+			ctx,
+			s.item.Job.ImageID,
+			fmt.Sprintf("indexing failed after %d attempts; see the worker log", s.item.Attempt),
+		)
 		return rabbitmq.Dead
 	default:
 		log.Warnw("transient failure, will retry", "err", err)
@@ -299,13 +317,27 @@ func (ix *Indexer) outcome(ctx context.Context, s *slot) rabbitmq.Outcome {
 	}
 }
 
-func (ix *Indexer) recordFailure(ctx context.Context, imageID string, cause error) {
+// permanentMessage is what users see for an image that can never be indexed. The stored text is shown by
+// the API to every signed-in user, so it must not contain internal detail such as hosts or keys; the full
+// error goes to the log. The sidecar's own "invalid input" text (undecodable image) is safe to show.
+func permanentMessage(err error) string {
+	switch {
+	case errors.Is(err, embedding.ErrInvalidInput):
+		return err.Error()
+	case errors.Is(err, s3.ErrNotFound):
+		return "the uploaded file is missing from storage"
+	default:
+		return "the image could not be indexed"
+	}
+}
+
+func (ix *Indexer) recordFailure(ctx context.Context, imageID string, message string) {
 	id, err := uuid.Parse(imageID)
 	if err != nil {
 		return
 	}
 	// Don't let a cancelled shutdown context lose the status update.
-	if err = ix.Repo.MarkFailed(context.WithoutCancel(ctx), id, cause.Error()); err != nil {
+	if err = ix.Repo.MarkFailed(context.WithoutCancel(ctx), id, message); err != nil {
 		ix.Log.Errorw("could not record failure", "image_id", imageID, "err", err)
 	}
 }

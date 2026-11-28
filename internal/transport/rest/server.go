@@ -150,6 +150,7 @@ const (
 	defaultShutdownTimeout   = 20 * time.Second
 	formParseMaxMemory       = 8 << 20 // larger uploads spill to temporary files instead of RAM
 	authBodyLimit            = 16 * middleware.KB
+	refreshRateFactor        = 10 // refresh budget = this many times the login budget
 
 	refreshCookie  = "refresh_token"
 	authPath       = "/api/v1/auth"
@@ -193,7 +194,9 @@ func ipExtractor(cidrs []string) (echo.IPExtractor, error) {
 	if len(cidrs) == 0 {
 		return echo.ExtractIPDirect(), nil
 	}
-	var opts []echo.TrustOption
+	// Only the configured proxies are trusted. Echo also trusts loopback, link-local and private addresses by
+	// default, which would let any other container on the network forge X-Forwarded-For.
+	opts := []echo.TrustOption{echo.TrustLoopback(false), echo.TrustLinkLocal(false), echo.TrustPrivateNet(false)}
 	for _, c := range cidrs {
 		_, n, err := net.ParseCIDR(c)
 		if err != nil {
@@ -278,7 +281,16 @@ func (s *Server) routes() error {
 		limiter = append(limiter, rateLimit(s.deps.Limiter, s.cfg.loginRatePerMin, "auth"))
 	}
 	authG.POST("/login", h.login, limiter...)
-	authG.POST("/refresh", h.refresh, limiter...)
+	// Refresh runs on every page load and its token has 256 bits of entropy, so it gets its own, much larger
+	// budget: sharing the login budget would lock out users behind one NAT.
+	var refreshLimiter []echo.MiddlewareFunc
+	if s.cfg.loginRatePerMin > 0 {
+		refreshLimiter = append(
+			refreshLimiter,
+			rateLimit(s.deps.Limiter, refreshRateFactor*s.cfg.loginRatePerMin, "refresh"),
+		)
+	}
+	authG.POST("/refresh", h.refresh, refreshLimiter...)
 	authG.POST("/logout", h.logout)
 
 	authed := api.Group("", requireAuth(s.deps.Tokens))

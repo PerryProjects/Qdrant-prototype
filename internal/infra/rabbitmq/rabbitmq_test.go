@@ -286,3 +286,70 @@ func TestPartialBatchIsDispatchedAfterBatchWait(t *testing.T) {
 func queueState(ch *amqp.Channel, name string) (amqp.Queue, error) {
 	return ch.QueueDeclarePassive(name, true, false, false, false, nil)
 }
+
+func TestInFlightBatchIsNotCancelledByShutdown(t *testing.T) {
+	url, ch := setup(t)
+	pub, err := rabbitmq.NewPublisher(url, rabbitmq.Deps{Log: logging.Nop()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Close()
+
+	started, release := make(chan struct{}), make(chan struct{})
+	seen := make(chan error, 1)
+	stop := run(t, url, func(ctx context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
+		close(started)
+		<-release
+		seen <- ctx.Err() // the consumer was told to stop meanwhile
+		return make([]rabbitmq.Outcome, len(items))
+	})
+	defer stop()
+	if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "in-flight"}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	stopped := make(chan struct{})
+	go func() { stop(); close(stopped) }() // SIGTERM while the batch is being processed
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+
+	if got := <-seen; got != nil {
+		t.Fatalf("the running batch must finish undisturbed, but its context ended with %v", got)
+	}
+	<-stopped
+	for _, q := range []string{rabbitmq.WorkQueue, rabbitmq.RetryQueue, rabbitmq.DeadQueue} {
+		if st, qerr := queueState(ch, q); qerr != nil || st.Messages != 0 {
+			t.Fatalf("queue %s should be empty (the job was acknowledged), got %+v, %v", q, st, qerr)
+		}
+	}
+}
+
+func TestDeferDoesNotCountAnAttempt(t *testing.T) {
+	url, _ := setup(t)
+	pub, err := rabbitmq.NewPublisher(url, rabbitmq.Deps{Log: logging.Nop()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Close()
+	var mu sync.Mutex
+	var attempts []int
+	stop := run(t, url, func(_ context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts = append(attempts, items[0].Attempt)
+		if len(attempts) < 3 {
+			return []rabbitmq.Outcome{rabbitmq.Defer}
+		}
+		return []rabbitmq.Outcome{rabbitmq.Done}
+	})
+	defer stop()
+	if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "waits-for-the-sidecar"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "three deliveries", func() bool { mu.Lock(); defer mu.Unlock(); return len(attempts) >= 3 })
+	mu.Lock()
+	defer mu.Unlock()
+	if attempts[0] != 1 || attempts[1] != 1 || attempts[2] != 1 {
+		t.Fatalf("attempt numbers %v, want 1 every time (deferring must not count)", attempts)
+	}
+}

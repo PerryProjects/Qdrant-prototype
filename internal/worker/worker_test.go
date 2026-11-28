@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -285,13 +286,42 @@ func TestTransientBatchFailureRetriesEveryoneThenGivesUp(t *testing.T) {
 	}
 }
 
-func TestSidecarOutageIsTransient(t *testing.T) {
+func TestSidecarOutageDefersWithoutUsingAnAttempt(t *testing.T) {
 	t.Parallel()
 	e := newEnv()
-	e.embedErr = errors.New("embedding: sidecar returned Unavailable")
-	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{e.add("a"), e.add("bb")})
-	if out[0] != rabbitmq.Retry || out[1] != rabbitmq.Retry || len(e.upsertCalls) != 0 {
-		t.Fatalf("outcomes %v, upserts %d", out, len(e.upsertCalls))
+	e.embedErr = fmt.Errorf("%w: sidecar returned Unavailable", embedding.ErrUnavailable)
+	a, b := e.add("a"), e.add("bb")
+	a.Attempt, b.Attempt = 3, 3 // the last attempt: an ordinary failure would now end in "failed"
+	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{a, b})
+	if out[0] != rabbitmq.Defer || out[1] != rabbitmq.Defer || len(e.upsertCalls) != 0 || len(e.failed) != 0 {
+		t.Fatalf(
+			"outcomes %v, upserts %d, failed %d: an outage must not fail jobs",
+			out,
+			len(e.upsertCalls),
+			len(e.failed),
+		)
+	}
+}
+
+func TestQdrantOutageDefersWithoutUsingAnAttempt(t *testing.T) {
+	t.Parallel()
+	e := newEnv()
+	e.upsertErr = fmt.Errorf("%w: connection refused", qdrant.ErrUnavailable)
+	it := e.add("a")
+	it.Attempt = 3
+	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{it})
+	if out[0] != rabbitmq.Defer || len(e.failed) != 0 || len(e.indexed) != 0 {
+		t.Fatalf("outcomes %v failed %d indexed %d", out, len(e.failed), len(e.indexed))
+	}
+}
+
+func TestAnUnclassifiedErrorStillCountsAsAnAttempt(t *testing.T) {
+	t.Parallel()
+	e := newEnv()
+	e.embedErr = errors.New("embedding: sidecar returned Internal: boom")
+	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{e.add("a")})
+	if out[0] != rabbitmq.Retry {
+		t.Fatalf("outcome %v, want Retry", out[0])
 	}
 }
 
@@ -309,9 +339,12 @@ func TestModelSwapUnderneathIsNotWritten(t *testing.T) {
 	t.Parallel()
 	e := newEnv()
 	e.embedMod = "m2"
-	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{e.add("a"), e.add("bb")})
-	if out[0] != rabbitmq.Retry || out[1] != rabbitmq.Retry || len(e.upsertCalls) != 0 {
-		t.Fatalf("outcomes %v upserts %d: vectors of another model must never be written", out, len(e.upsertCalls))
+	a := e.add("a")
+	a.Attempt = 3
+	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{a, e.add("bb")})
+	if out[0] != rabbitmq.Defer || out[1] != rabbitmq.Defer || len(e.upsertCalls) != 0 || len(e.failed) != 0 {
+		t.Fatalf("outcomes %v upserts %d failed %d: vectors of another model must never be written, "+
+			"and the jobs must not end up failed", out, len(e.upsertCalls), len(e.failed))
 	}
 }
 
@@ -363,5 +396,25 @@ func TestStatusUpdateFailureRetriesAfterVectorsWereWritten(t *testing.T) {
 	out = e.indexer().HandleBatch(context.Background(), items)
 	if out[0] != rabbitmq.Done || out[1] != rabbitmq.Done || len(e.indexed) != 2 {
 		t.Fatalf("after recovery: %v indexed=%d", out, len(e.indexed))
+	}
+}
+
+func TestStoredFailureTextDoesNotLeakInternals(t *testing.T) {
+	t.Parallel()
+	e := newEnv()
+	it := e.add("a")
+	it.Attempt = 3
+	e.upsertErr = errors.New(
+		`Put "http://10.0.0.7:6333/collections/x/points": dial tcp 10.0.0.7:6333: connection refused`,
+	)
+	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{it})
+	if out[0] != rabbitmq.Dead {
+		t.Fatalf("outcome %v, want Dead on the last attempt", out[0])
+	}
+	for _, msg := range e.failed {
+		if strings.Contains(msg, "10.0.0.7") || strings.Contains(msg, "dial tcp") ||
+			!strings.Contains(msg, "3 attempts") {
+			t.Fatalf("the stored text is shown to users and must stay generic, got %q", msg)
+		}
 	}
 }

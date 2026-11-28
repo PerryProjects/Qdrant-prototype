@@ -33,6 +33,7 @@ const (
 	defaultConcurrency = 2
 	defaultRetryDelay  = 30 * time.Second
 	finishTimeout      = 30 * time.Second // acknowledging a processed batch must survive shutdown
+	handleTimeout      = 5 * time.Minute  // upper bound for one batch, so a hung dependency cannot block a worker
 )
 
 // Job asks the worker to (re-)index one image.
@@ -47,8 +48,9 @@ type Outcome int
 
 const (
 	Done  Outcome = iota // ack
-	Retry                // republish to the delayed retry queue
+	Retry                // republish to the delayed retry queue; counts as an attempt
 	Dead                 // move to the dead-letter queue
+	Defer                // republish to the delayed retry queue without counting an attempt (a dependency is down)
 )
 
 // Item is one job of a batch; Attempt starts at 1.
@@ -368,7 +370,12 @@ func processBatch(
 		return
 	}
 
-	outcomes := handle(ctx, items)
+	// A batch that is already running finishes during shutdown: cancelling its calls would make every job
+	// fail as "context canceled", be counted as a failed attempt and be retried. If the process is killed
+	// before the batch ends, the broker redelivers the unacknowledged messages without counting an attempt.
+	hctx, hcancel := context.WithTimeout(context.WithoutCancel(ctx), handleTimeout)
+	defer hcancel()
+	outcomes := handle(hctx, items)
 	if len(outcomes) != len(items) {
 		log.Errorw(
 			"handler returned the wrong number of outcomes; retrying the batch",
@@ -402,6 +409,14 @@ func finish(
 	case Retry:
 		if err := pub.publish(ctx, RetryQueue, d.Body, it.Attempt, retryDelay); err != nil {
 			log.Errorw("could not schedule retry, requeueing", "image_id", it.Job.ImageID, "err", err)
+			_ = d.Nack(false, true)
+			return
+		}
+		_ = d.Ack(false)
+	case Defer:
+		// The next delivery must get the same attempt number again: attemptOf adds one to the header.
+		if err := pub.publish(ctx, RetryQueue, d.Body, max(it.Attempt-1, 0), retryDelay); err != nil {
+			log.Errorw("could not defer, requeueing", "image_id", it.Job.ImageID, "err", err)
 			_ = d.Nack(false, true)
 			return
 		}
