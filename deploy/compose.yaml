@@ -196,7 +196,7 @@ services:
     # Postgres 18+ images keep the data in /var/lib/postgresql/<major>/docker, so the volume is mounted at
     # /var/lib/postgresql. A pgdata volume created by Postgres 17 cannot be reused: dump and restore it,
     # or start over with `docker compose down -v` (deletes the data).
-    image: postgres:19-alpine
+    image: postgres:19.0-alpine
     environment:
       POSTGRES_USER: app
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -210,7 +210,7 @@ services:
     restart: unless-stopped
 
   rabbitmq:
-    image: rabbitmq:4-management-alpine
+    image: rabbitmq:4.4.1-management-alpine
     environment:
       RABBITMQ_DEFAULT_USER: app
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
