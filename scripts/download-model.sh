@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Downloads a SigLIP 2 ONNX export into ./models (or $MODEL_DIR).
+# If Hugging Face is not reachable, scripts/convert-siglip.py builds a (SigLIP v1) model from Google's checkpoints.
 #
 # NOTE: The repository and file names below follow the usual layout of the onnx-community exports on
 # Hugging Face. They could NOT be verified when this script was written (huggingface.co was not

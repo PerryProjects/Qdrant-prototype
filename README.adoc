@@ -280,6 +280,12 @@ validates only what it needs. The defaults live in `internal/config/load.go`.
 
 == Sidecar
 
+Models: `task model:download` fetches a SigLIP 2 ONNX export from Hugging Face. Where Hugging Face is blocked,
+`scripts/convert-siglip.py` builds the three files the sidecar needs (`vision_model.onnx`, `text_model.onnx`,
+`tokenizer.json`) from Google's public SigLIP checkpoints (multilingual base model, 256 px, so German and English
+queries work). It is SigLIP v1, not SigLIP 2. Run it with the sidecar settings from its header (`PAD_TOKEN_ID=1`,
+`IMAGE_SIZE=256`, `MODEL_NAME=…`); the output is about 1.4 GB.
+
 gRPC on `:8082` (`proto/embedder/v1/embedder.proto`): `GetInfo`, `EmbedImages`, `EmbedTexts`. Vectors are
 L2-normalized and returned in request order. A bad item (undecodable image, empty text) is reported per item and does
 not fail the batch. The Go client splits large batches by item count and bytes.
@@ -307,6 +313,10 @@ Run locally without Docker:
 * Two API replicas and several workers on one machine against the same backends: concurrent bootstrap, token
   rotation across replicas, shared rate limit, graceful shutdown, worker shutdown during an import.
 * End to end with the real binary and Playwright/Chromium: login, upload, search, library, admin, logout.
+* The converted SigLIP v1 model (`scripts/convert-siglip.py`): the tokenizer gives identical ids to SentencePiece plus
+  Hugging Face's text canonicalization on 16 test strings; zero-shot matching of 6 sample photos against English and
+  German captions picks the right caption every time; and through the real stack (upload, worker, sidecar, search on
+  Postgres 19) all 7 test queries rank the right image first.
 
 The last two were run before the most recent lint refactoring; afterwards only the test suites and a CLI smoke test
 (`user create`, `import`) were repeated.
@@ -316,8 +326,12 @@ Not verified:
 * Traefik: the Compose file and its Traefik config were only checked with `docker compose config`. No container was
   started, so the routing, the proxy healthcheck and the trusted-proxy setup are untested.
 * Docker builds, `docker compose up`, the `arigaio/atlas` image, Kubernetes.
-* The real SigLIP 2 model and a real Qdrant (tests use an in-memory fake), preprocessing parity with the Python
-  reference, the GPU path.
+* SigLIP 2 itself (only the converted SigLIP v1 was run), numeric parity of the converted graphs with the JAX
+  reference (checked by task results, not by comparing tensors), the effect of the sidecar's bilinear resize versus
+  the bicubic resize SigLIP was trained with, the GPU path, and ranking quality on a larger image set.
+* A real Qdrant: the tests and recordings use an in-memory fake.
+* Postgres 19 in Docker: it was run as the official image's binaries (Alpine and Debian builds) directly, not as a
+  container; an existing Postgres 17 volume cannot be reused.
 * HTTPS (secure cookie, HSTS), throughput and load behaviour, Firefox/Safari.
 
 == Known limits

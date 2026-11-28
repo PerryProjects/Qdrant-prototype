@@ -117,6 +117,7 @@ services:
       TOKENIZER_FILE: ${TOKENIZER_FILE:-tokenizer.json}
       IMAGE_SIZE: ${IMAGE_SIZE:-224}
       TEXT_MAX_LEN: ${TEXT_MAX_LEN:-64}
+      PAD_TOKEN_ID: ${PAD_TOKEN_ID:-} # empty = the tokenizer's <pad>; SigLIP v1 pads with </s> (id 1)
       MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-16}
       BATCH_MAX_WAIT_MS: ${BATCH_MAX_WAIT_MS:-5}
     volumes: ["../models:/models:ro"]
