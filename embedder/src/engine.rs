@@ -24,8 +24,10 @@ use tokio::task::JoinSet;
 
 /// Output names tried (in this order) when none is configured explicitly.
 const PREFERRED_OUTPUTS: [&str; 3] = ["image_embeds", "text_embeds", "pooler_output"];
-/// Items waiting for inference per tower; beyond that callers get `Overloaded`.
-const QUEUE_CAPACITY: usize = 4096;
+/// Items waiting for inference per tower; beyond that callers get `Overloaded`. An image waits as a
+/// 3x224x224 float tensor (about 600 KB), so the vision queue is much shorter than the text queue.
+const IMAGE_QUEUE_CAPACITY: usize = 256;
+const TEXT_QUEUE_CAPACITY: usize = 4096;
 /// A batched run must reproduce the single-item run at least this closely (cosine similarity),
 /// otherwise batching is switched off for that tower.
 const BATCH_PARITY_MIN_COSINE: f32 = 0.999;
@@ -109,8 +111,8 @@ impl<I> Clone for Batcher<I> {
 }
 
 impl<I: Send + 'static> Batcher<I> {
-    fn spawn(name: &str, runner: impl Runner<I>, max_batch: usize, max_wait: Duration) -> Self {
-        let (tx, rx) = mpsc::sync_channel::<Job<I>>(QUEUE_CAPACITY);
+    fn spawn(name: &str, runner: impl Runner<I>, max_batch: usize, max_wait: Duration, capacity: usize) -> Self {
+        let (tx, rx) = mpsc::sync_channel::<Job<I>>(capacity);
         let stats = Arc::new(Stats::default());
         let thread_stats = stats.clone();
         std::thread::Builder::new()
@@ -422,8 +424,8 @@ impl Engine {
         };
         let slots = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
         Ok(Engine {
-            vision: Batcher::spawn("vision", vision, image_batch, wait),
-            text: Batcher::spawn("text", text, text_batch, wait),
+            vision: Batcher::spawn("vision", vision, image_batch, wait, IMAGE_QUEUE_CAPACITY),
+            text: Batcher::spawn("text", text, text_batch, wait, TEXT_QUEUE_CAPACITY),
             encoder,
             preprocess_slots: Arc::new(Semaphore::new(slots)),
             info,

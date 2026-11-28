@@ -24,8 +24,14 @@ async fn main() -> Result<()> {
     );
 
     let (stop_tx, stop_rx) = watch::channel(false);
+    // SIGTERM is what Docker and Kubernetes send; as PID 1 the process would otherwise ignore it and be killed
+    // after the grace period, cutting in-flight requests.
     tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
         let _ = stop_tx.send(true);
     });
     let wait = |mut rx: watch::Receiver<bool>| async move {
@@ -39,8 +45,7 @@ async fn main() -> Result<()> {
         .add_service(grpc::server(engine))
         .serve_with_shutdown(grpc_addr, wait(stop_rx));
 
-    let (h, g) = tokio::join!(http, grpc);
-    h?;
-    g?;
+    // If either server fails (e.g. the gRPC port is taken) the process exits instead of staying half-alive.
+    tokio::try_join!(async { http.await.map_err(anyhow::Error::from) }, async { grpc.await.map_err(anyhow::Error::from) })?;
     Ok(())
 }

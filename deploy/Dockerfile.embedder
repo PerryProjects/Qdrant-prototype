@@ -39,6 +39,6 @@ ENV ORT_DYLIB_PATH=/opt/onnxruntime/libonnxruntime.so.${ORT_VERSION} \
     LISTEN_ADDR=0.0.0.0:8081 \
     GRPC_ADDR=0.0.0.0:8082
 USER app
-# 8082: gRPC (used by the Go services); 8081: HTTP health/info/stats and single-item debug endpoints
+# 8082: gRPC (used by the Go services); 8081: HTTP health, info and stats
 EXPOSE 8081 8082
 CMD ["embedder"]

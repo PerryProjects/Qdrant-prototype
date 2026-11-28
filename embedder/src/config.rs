@@ -121,7 +121,7 @@ impl Config {
             device,
             cuda_device_id: parse_env("CUDA_DEVICE_ID", 0)?,
             intra_threads: parse_env("INTRA_THREADS", 0)?,
-            max_batch_size: parse_env("MAX_BATCH_SIZE", 16)?,
+            max_batch_size,
             batch_max_wait_ms: parse_env("BATCH_MAX_WAIT_MS", 5)?,
             max_request_items: parse_env("MAX_REQUEST_ITEMS", 64)?,
             max_request_bytes: parse_env("MAX_REQUEST_BYTES", 128 * 1024 * 1024)?,

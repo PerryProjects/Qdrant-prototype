@@ -77,7 +77,7 @@ impl Embedder for Service {
     async fn embed_images(&self, req: Request<EmbedImagesRequest>) -> Result<Response<EmbedResponse>, Status> {
         let images = req.into_inner().images;
         self.check_count(images.len())?;
-        let results = self.engine.embed_images(images.into_iter().map(|b| b.to_vec()).collect()).await;
+        let results = self.engine.embed_images(images).await;
         self.respond(results)
     }
 

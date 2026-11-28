@@ -13,7 +13,7 @@ cuda = ["ort/cuda"]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
-ndarray = "0.17"
+fast_image_resize = "5"
 # load-dynamic: libonnxruntime is located at runtime via ORT_DYLIB_PATH, so the same binary
 # works with the CPU or the GPU build of ONNX Runtime.
 prost = "0.14"
