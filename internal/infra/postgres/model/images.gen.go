@@ -25,6 +25,7 @@ type Image struct {
 	Error       string     `gorm:"column:error;not null" json:"error"`
 	CreatedAt   time.Time  `gorm:"column:created_at;not null;default:now()" json:"created_at"`
 	IndexedAt   *time.Time `gorm:"column:indexed_at" json:"indexed_at"`
+	QueuedAt    *time.Time `gorm:"column:queued_at" json:"queued_at"`
 }
 
 // TableName Image's table name

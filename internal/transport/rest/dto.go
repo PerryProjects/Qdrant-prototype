@@ -84,7 +84,7 @@ type ImageList struct {
 type UploadResponse struct {
 	ID     string `json:"id"`
 	Status string `json:"status" example:"pending"`
-	// False when the image is stored but the job could not be queued; POST /admin/reindex picks it up.
+	// False when the image is stored but the job could not be queued; the API queues it again within about 20 minutes.
 	Queued bool `json:"queued"`
 }
 

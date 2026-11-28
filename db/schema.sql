@@ -36,9 +36,12 @@ CREATE TABLE images (
     model        text        NOT NULL DEFAULT '',       -- embedding model of the vector currently in Qdrant
     error        text        NOT NULL DEFAULT '',       -- last failure reason when status = 'failed'
     created_at   timestamptz NOT NULL DEFAULT now(),
-    indexed_at   timestamptz
+    indexed_at   timestamptz,
+    queued_at    timestamptz                            -- last time the housekeeping re-queued it (stuck pending images)
 );
 CREATE UNIQUE INDEX images_s3_key_key ON images (s3_key);
+-- the housekeeping's search for pending images whose job never arrived
+CREATE INDEX images_pending_idx ON images (created_at) WHERE status = 'pending';
 -- keyset pagination of the library view
 CREATE INDEX images_created_idx ON images (created_at DESC, id DESC);
 

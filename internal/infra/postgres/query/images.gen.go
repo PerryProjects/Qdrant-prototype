@@ -39,6 +39,7 @@ func newImage(db *gorm.DB, opts ...gen.DOOption) image {
 	_image.Error = field.NewString(tableName, "error")
 	_image.CreatedAt = field.NewTime(tableName, "created_at")
 	_image.IndexedAt = field.NewTime(tableName, "indexed_at")
+	_image.QueuedAt = field.NewTime(tableName, "queued_at")
 
 	_image.fillFieldMap()
 
@@ -60,6 +61,7 @@ type image struct {
 	Error       field.String
 	CreatedAt   field.Time
 	IndexedAt   field.Time
+	QueuedAt    field.Time
 
 	fieldMap map[string]field.Expr
 }
@@ -87,6 +89,7 @@ func (i *image) updateTableName(table string) *image {
 	i.Error = field.NewString(table, "error")
 	i.CreatedAt = field.NewTime(table, "created_at")
 	i.IndexedAt = field.NewTime(table, "indexed_at")
+	i.QueuedAt = field.NewTime(table, "queued_at")
 
 	i.fillFieldMap()
 
@@ -111,7 +114,7 @@ func (i *image) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (i *image) fillFieldMap() {
-	i.fieldMap = make(map[string]field.Expr, 11)
+	i.fieldMap = make(map[string]field.Expr, 12)
 	i.fieldMap["id"] = i.ID
 	i.fieldMap["owner_id"] = i.OwnerID
 	i.fieldMap["s3_key"] = i.S3Key
@@ -123,6 +126,7 @@ func (i *image) fillFieldMap() {
 	i.fieldMap["error"] = i.Error
 	i.fieldMap["created_at"] = i.CreatedAt
 	i.fieldMap["indexed_at"] = i.IndexedAt
+	i.fieldMap["queued_at"] = i.QueuedAt
 }
 
 func (i image) clone(db *gorm.DB) image {

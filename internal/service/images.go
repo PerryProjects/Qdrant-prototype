@@ -33,6 +33,8 @@ type (
 		List(ctx context.Context, limit int, after string) ([]domain.Image, string, error)
 		IDs(ctx context.Context, onlyUnindexed bool) iter.Seq2[uuid.UUID, error]
 		Stats(ctx context.Context) (map[domain.ImageStatus]int, error)
+		ClaimStuck(ctx context.Context, createdBefore, claimedBefore time.Time, limit int) ([]uuid.UUID, error)
+		ReleaseClaim(ctx context.Context, ids []uuid.UUID) error
 	}
 	// BlobStore holds the image bytes.
 	BlobStore interface {
@@ -107,7 +109,7 @@ type UploadInput struct {
 }
 
 // UploadResult reports the stored image; Queued is false when the job could not be enqueued (the
-// image stays pending and is picked up by the next reindex).
+// image stays pending until Admin.RequeueStuck queues it).
 type UploadResult struct {
 	ID     uuid.UUID
 	Queued bool
@@ -162,7 +164,7 @@ func (s *Images) Upload(ctx context.Context, in UploadInput) (UploadResult, erro
 	}
 	queued := true
 	if err = s.Queue.EnqueueImage(ctx, id, false); err != nil {
-		// Stored and recorded as pending; POST /admin/reindex picks it up later.
+		// Stored and recorded as pending; the API's housekeeping (Admin.RequeueStuck) queues it later.
 		s.Log.Errorw("enqueue failed, image stays pending", "image_id", id, "err", err)
 		queued = false
 	}

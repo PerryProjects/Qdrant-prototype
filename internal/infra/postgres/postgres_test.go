@@ -584,3 +584,37 @@ func TestMarkFailedStoresAnyMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimStuckTakesPendingImagesOnceUntilReleased(t *testing.T) {
+	t.Parallel()
+	st, _, ctx := setup(t)
+	repo := st.Images()
+	a, b, done := insertImage(t, repo, "images/a"), insertImage(t, repo, "images/b"), insertImage(t, repo, "images/c")
+	if err := repo.MarkIndexed(ctx, []uuid.UUID{done.ID}, "m"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	claim := func(createdBefore time.Time) []uuid.UUID {
+		t.Helper()
+		ids, err := repo.ClaimStuck(ctx, createdBefore, now.Add(-time.Hour), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if ids := claim(now.Add(-time.Hour)); len(ids) != 0 {
+		t.Fatalf("images created after the cut-off were claimed: %v", ids)
+	}
+	if ids := claim(now.Add(time.Hour)); len(ids) != 2 || !slices.Contains(ids, a.ID) || !slices.Contains(ids, b.ID) {
+		t.Fatalf("first claim = %v; want the two pending images", ids)
+	}
+	if ids := claim(now.Add(time.Hour)); len(ids) != 0 {
+		t.Fatalf("second claim = %v; claimed images must wait", ids)
+	}
+	if err := repo.ReleaseClaim(ctx, []uuid.UUID{a.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if ids := claim(now.Add(time.Hour)); len(ids) != 1 || ids[0] != a.ID {
+		t.Fatalf("after release = %v; want %v", ids, a.ID)
+	}
+}

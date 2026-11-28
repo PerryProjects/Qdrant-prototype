@@ -44,6 +44,9 @@ type mem struct {
 	embedModel  string
 	embedded    []string // the texts the sidecar was asked to embed
 
+	stuck    []uuid.UUID // what ClaimStuck hands out (once)
+	released []uuid.UUID
+
 	translations   map[string]string
 	translateErr   error
 	translateCalls atomic.Int32
@@ -105,6 +108,17 @@ func (m *mem) Stats(context.Context) (map[domain.ImageStatus]int, error) {
 		domain.StatusPending: len(m.rows), domain.StatusIndexed: 0, domain.StatusFailed: 0,
 	}, nil
 }
+func (m *mem) ClaimStuck(context.Context, time.Time, time.Time, int) ([]uuid.UUID, error) {
+	ids := m.stuck
+	m.stuck = nil
+	return ids, nil
+}
+
+func (m *mem) ReleaseClaim(_ context.Context, ids []uuid.UUID) error {
+	m.released = append(m.released, ids...)
+	return nil
+}
+
 func (m *mem) Put(_ context.Context, key string, r io.Reader, size int64, _ string) error {
 	if m.putErr != nil {
 		return m.putErr
@@ -361,6 +375,25 @@ func TestReindexScopes(t *testing.T) {
 	m.enqueueErr = errors.New("rabbit down")
 	if _, err = admin.Reindex(context.Background(), service.ScopeAll); domain.KindOf(err) != domain.KindUnavailable {
 		t.Fatalf("queue down: %v", err)
+	}
+}
+
+func TestRequeueStuckQueuesClaimedImagesAndReleasesWhatItCouldNot(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	admin := &service.Admin{Repo: m, Queue: m}
+	a, b := uuid.New(), uuid.New()
+
+	m.stuck = []uuid.UUID{a, b}
+	n, err := admin.RequeueStuck(context.Background())
+	if err != nil || n != 2 || len(m.jobs) != 2 || m.jobs[0].id != a || m.jobs[1].force || len(m.released) != 0 {
+		t.Fatalf("n=%d %v jobs=%+v released=%v", n, err, m.jobs, m.released)
+	}
+
+	m.stuck, m.enqueueErr = []uuid.UUID{a, b}, errors.New("rabbit down")
+	n, err = admin.RequeueStuck(context.Background())
+	if err == nil || n != 0 || len(m.released) != 2 {
+		t.Fatalf("queue down: n=%d %v released=%v", n, err, m.released)
 	}
 }
 

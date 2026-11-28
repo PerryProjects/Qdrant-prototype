@@ -252,7 +252,9 @@ Errors always look like `{"error":{"code":"…","message":"…"}}`. Protected ro
 | liveness, readiness (503 while shutting down)
 |===
 
-`queued:false` on upload means the image is stored but RabbitMQ was unreachable; `reindex?scope=unindexed` catches up.
+`queued:false` on upload means the image is stored but RabbitMQ was unreachable. Every API replica looks for such images
+every 5 minutes and queues the ones that have been pending for 15 minutes (and again every hour while they stay pending, in
+case a job got lost), so they catch up on their own; `reindex?scope=unindexed` does it at once.
 
 Auth::
 Access token: HS256 JWT, 15 min, only HS256 accepted, `iss`/`aud`/`exp` checked. Refresh token: 32 random bytes,

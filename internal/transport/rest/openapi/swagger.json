@@ -764,7 +764,7 @@
                     "type": "string"
                 },
                 "queued": {
-                    "description": "False when the image is stored but the job could not be queued; POST /admin/reindex picks it up.",
+                    "description": "False when the image is stored but the job could not be queued; the API queues it again within about 20 minutes.",
                     "type": "boolean"
                 },
                 "status": {

@@ -240,3 +240,53 @@ func (r *ImageRepo) Stats(ctx context.Context) (map[domain.ImageStatus]int, erro
 	}
 	return out, nil
 }
+
+// ClaimStuck picks up to limit pending images that were created before createdBefore and not claimed since
+// claimedBefore (or never), marks them as claimed now and returns their IDs, oldest first. Rows another replica is
+// claiming at the same moment are skipped, so concurrent callers never get the same image.
+func (r *ImageRepo) ClaimStuck(
+	ctx context.Context,
+	createdBefore, claimedBefore time.Time,
+	limit int,
+) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := r.q.Transaction(func(tx *query.Query) error {
+		i := tx.Image
+		rows, err := i.WithContext(ctx).
+			Select(i.ID).
+			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where(
+				i.Status.Eq(string(domain.StatusPending)),
+				i.CreatedAt.Lt(createdBefore),
+				field.Or(i.QueuedAt.IsNull(), i.QueuedAt.Lt(claimedBefore)),
+			).
+			Order(i.CreatedAt).
+			Limit(limit).
+			Find()
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		ids = make([]uuid.UUID, len(rows))
+		for k, row := range rows {
+			ids[k] = row.ID
+		}
+		_, err = i.WithContext(ctx).Where(i.ID.In(valuers(ids)...)).Update(i.QueuedAt, time.Now())
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("postgres: claim stuck images: %w", err)
+	}
+	return ids, nil
+}
+
+// ReleaseClaim undoes ClaimStuck for images whose job could not be queued, so the next ClaimStuck takes them again.
+func (r *ImageRepo) ReleaseClaim(ctx context.Context, ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	i := r.q.Image
+	if _, err := i.WithContext(ctx).Where(i.ID.In(valuers(ids)...)).UpdateSimple(i.QueuedAt.Null()); err != nil {
+		return fmt.Errorf("postgres: release claimed images: %w", err)
+	}
+	return nil
+}
