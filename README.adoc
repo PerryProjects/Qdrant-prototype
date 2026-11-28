@@ -65,8 +65,15 @@ imgsearch user create --email … [--role user|admin] [--password-stdin]
 == Demo
 
 Recorded with the real binary, SigLIP 2 Base (224 px, CPU), a Qdrant Cloud cluster (Qdrant 1.20.2), Postgres 19,
-RabbitMQ and MinIO. The 73 photos are in `docs/demo-images/` (Wikimedia Commons, at most 720 px; authors and licences
-in `docs/demo-images/CREDITS.adoc`). The first two recordings use 19 of them, the next two all 73. The UI is in German.
+RabbitMQ and MinIO. The photos are in `docs/demo-images/` (Wikimedia Commons; authors and licences in
+`docs/demo-images/CREDITS.adoc`): the 73 that the recordings use (at most 720 px) and 73 more at about 1920 px width,
+for tests with realistic photo sizes. The first two recordings use 19 of the small ones, the next two all 73 of them.
+The UI is in German.
+
+The photos are stored with Git LFS (`.gitattributes`). Install `git-lfs` before cloning, or run `git lfs pull`
+afterwards; without it the files are small text pointers and the demo recordings and any script that reads
+them fail. GitHub's free LFS quota is small (1 GiB of storage and traffic per month, as far as we know; check your
+plan), and every clone of the photos uses some of it.
 
 .Sign in, upload 19 photos, watch the status change to "indexiert", browse the library
 image::docs/img/ui-upload.gif[Upload and indexing,800]
@@ -89,7 +96,9 @@ and a balloon but not every flying thing.
 image::docs/img/cli.gif[CLI,800]
 
 The recordings are reproducible with `scripts/demo/` (`fetch-images.py`, `record.cjs`, `to-gif.sh`, `cli-gif.py`; they
-need Playwright, ffmpeg and Pillow). Very abstract queries ("something sweet to eat") can score below the cut-off and
+need Playwright, ffmpeg and Pillow). `WIDTH=1920 fetch-images.py DIR topics.json` fetches larger photos and skips the ones
+already credited; review them before committing (it filters by licence, not by content: sculptures, drawings and
+photos of recognisable people have to be removed by hand). Very abstract queries ("something sweet to eat") can score below the cut-off and
 return little or nothing; lower `search.min_score` if that is more useful than a tight list for your library.
 
 == Layout

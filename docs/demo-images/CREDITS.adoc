@@ -1,6 +1,6 @@
 = Image credits
 
-The demo photos come from Wikimedia Commons (scaled down to at most 720 px, as served by Wikimedia and resized again). Each file is listed with its
+The demo photos come from Wikimedia Commons (the first 73 scaled down to at most 720 px, the later ones about 1920 px wide, as served by Wikimedia). Each file is listed with its
 author and licence; follow the links for the original and the licence text.
 
 [cols="2,3,3,2"]
@@ -12,6 +12,16 @@ author and licence; follow the links for the original and the licence text.
 | Glenn Beltz
 | https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
 
+| `apples-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Tree_with_red_apples_in_Barkedal_4.jpg[Tree with red apples in Barkedal 4]
+| W.carter
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `apples-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Kullu_Valley,_Vashisht,_Manali,_Apples,_India.jpg[Kullu Valley, Vashisht, Manali, Apples, India]
+| Vyacheslav Argenberg
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
 | `aurora-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Aurora_borealis_over_Eielson_Air_Force_Base,_Alaska.jpg[Aurora borealis over Eielson Air Force Base, Alaska]
 | United States Air Force photo by Senior Airman Joshua Strang
@@ -21,6 +31,16 @@ author and licence; follow the links for the original and the licence text.
 | https://commons.wikimedia.org/wiki/File:Hot_air_balloon_rising_above_the_clouds_2.JPG[Hot air balloon rising above the clouds 2]
 | Neuroxic
 | https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `basketball-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Bancroft_Park_Top_of_a_Basketball_Hoop.jpg[Bancroft Park Top of a Basketball Hoop]
+| Aenet
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `basketball-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Basketball_Hoop_(45655562422).jpg[Basketball Hoop (45655562422)]
+| Tony Webster from Minneapolis, Minnesota, United States
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
 
 | `beach-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Sunset_at_Coal_Oil_Point.jpg[Sunset at Coal Oil Point]
@@ -62,14 +82,79 @@ author and licence; follow the links for the original and the licence text.
 | Evan-Amos
 | http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
 
+| `bus-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Double_decker_bus_being_towed_in_Ottawa.jpg[Double decker bus being towed in Ottawa]
+| elysia
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `bus-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Higer_Electric_Tourist_double_decker_01.jpg[Higer Electric Tourist double decker 01]
+| Grandmaster Huon
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
 | `butterfly-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Danaus_plexippus_(7).jpg[Danaus plexippus (7)]
 | Thomas Bresson
 | https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
 
+| `cable-car-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Sugarloaf_Cable_Car_viewed_from_Rio_de_Janeiro,_Brazil.jpg[Sugarloaf Cable Car viewed from Rio de Janeiro, Brazil]
+| Wilfredor
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `cable-car-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Owakudani%27s_cable_car,_Japan;_October_2017.jpg[Owakudani's cable car, Japan; October 2017]
+| TLV and more
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `cactus-1.jpg`
+| https://commons.wikimedia.org/wiki/File:20260317_Disocactus_phyllanthoides.jpg[20260317 Disocactus phyllanthoides]
+| Flocci Nivis
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `cactus-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Succu_Mammillaria_longimamma_01.jpg[Succu Mammillaria longimamma 01]
+| Succu
+| https://creativecommons.org/licenses/by/3.0[CC BY 3.0]
+
+| `cake-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Birthday_Cake_Bloomsburg,_Pennsylvania.jpg[Birthday Cake Bloomsburg, Pennsylvania]
+| Tim-desser
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `cake-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Birthday_cake..red.jpg[Birthday cake..red]
+| JAYASHREESATHIYAMOORTHY
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
 | `camera-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Appareil_photo_vintage_Lumirex_spector_sur_fond_rouge.jpg[Appareil photo vintage Lumirex spector sur fond rouge]
 | Pierre André Leclercq
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `campfire-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Campfire_in_Chile.jpg[Campfire in Chile]
+| IP from former Va Región
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `campfire-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Campfire_20221029_180334.jpg[Campfire 20221029 180334]
+| 01x07x2022000
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `canoe-1.jpg`
+| https://commons.wikimedia.org/wiki/File:CanoeLake.JPG[CanoeLake]
+| Markabq
+| Public domain
+
+| `canyon-1.jpg`
+| https://commons.wikimedia.org/wiki/File:2025-07-13_Tara_River_Canyon_2.jpg[2025-07-13 Tara River Canyon 2]
+| Alexkom000
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `canyon-2.jpg`
+| https://commons.wikimedia.org/wiki/File:2025-07-13_Tara_River_Canyon_5.jpg[2025-07-13 Tara River Canyon 5]
+| Alexkom000
 | https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
 
 | `car-red-1.jpg`
@@ -102,6 +187,11 @@ author and licence; follow the links for the original and the licence text.
 | Umberto Salvagnin
 | https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
 
+| `cheese-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Cheese_board_-_Christchurch,_New_Zealand.jpg[Cheese board - Christchurch, New Zealand]
+| Daderot
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
 | `cherry-blossom-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Cherry_blossom_buds_1.jpg[Cherry blossom buds 1]
 | W.carter
@@ -112,15 +202,30 @@ author and licence; follow the links for the original and the licence text.
 | Wilfredor
 | http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
 
+| `christmas-tree-1.jpg`
+| https://commons.wikimedia.org/wiki/File:String_of_tinsel_on_Christmas_tree.jpg[String of tinsel on Christmas tree]
+| Jennifer C.
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
 | `church-1.jpg`
 | https://commons.wikimedia.org/wiki/File:St_Mark%27s_Church,_Wallisdown_Road,_Talbot_Village,_Bournemouth_(NHLE_Code_1108798)_(September_2022)_(Tower).jpg[St Mark's Church, Wallisdown Road, Talbot Village, Bournemouth (NHLE Code 1108798) (September 2022) (Tower)]
 | User:Hassocks5489
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `clock-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Wall_Clock_MET_80840.jpg[Wall Clock]
+| Aaron Willard
 | http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
 
 | `coffee-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Cup_of_coffee_in_Caf%C3%A9_Butter_-_Prenzlauer_Berg,_Berlin.jpg[Cup of coffee in Café Butter - Prenzlauer Berg, Berlin]
 | Edward
 | http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `coral-reef-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Colorful_underwater_landscape_of_a_coral_reef.jpg[Colorful underwater landscape of a coral reef]
+| Jim E Maragos, U.S. Fish and Wildlife Service
+| Public domain
 
 | `cow-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Cow_female_black_white.jpg[Cow female black white]
@@ -162,15 +267,55 @@ author and licence; follow the links for the original and the licence text.
 | Yama Zsuzsanna Márkus
 | http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
 
+| `dolphin-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Tursiops_truncatus_01.jpg[Tursiops truncatus 01]
+| NASA
+| Public domain
+
+| `drums-2.jpg`
+| https://commons.wikimedia.org/wiki/File:A_drum_kit_made_by_Mapex_Drums_-_Cacon_Photos-_Copyleft_-_Creative_Commons_11.jpg[A drum kit made by Mapex Drums - Cacon Photos- Copyleft - Creative Commons 11]
+| Mostafameraji
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
 | `eagle-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Haliaeetus_leucocephalus_(Linnaeus_1766).jpg[Haliaeetus leucocephalus (Linnaeus 1766)]
 | Michael Gäbler
 | https://creativecommons.org/licenses/by/3.0[CC BY 3.0]
 
+| `elephant-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Loxodonta_africana_South_Luangwa_National_Park_(1).jpg[Loxodonta africana South Luangwa National Park (1)]
+| Geoff Gallice
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `elephant-2.jpg`
+| https://commons.wikimedia.org/wiki/File:African_bush_elephant_(Loxodonta_africana),_Masai_Mara.jpg[African bush elephant (Loxodonta africana), Masai Mara]
+| Hobbyfotowiki
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `firetruck-2.jpg`
+| https://commons.wikimedia.org/wiki/File:MAN_TGM_fire_engine_at_night,_Warsaw,_Poland.jpg[MAN TGM fire engine at night, Warsaw, Poland]
+| LoMit
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `fireworks-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Bratislava_New_Year_Fireworks.jpg[Bratislava New Year Fireworks]
+| Ondrejk
+| Public domain
+
+| `fireworks-2.jpg`
+| https://commons.wikimedia.org/wiki/File:July_4th_fireworks,_Washington,_D.C._(LOC).jpg[July 4th fireworks, Washington, D.C. (LOC)]
+| Carol M. Highsmith
+| Public domain
+
 | `food-pizza-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Tomato_onion_pizza.jpg[Tomato onion pizza]
 | Swathi sri srinivasa raghavan
 | http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `football-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Football_on_ground.jpg[Football on ground]
+| Dsw4
+| Public domain
 
 | `forest-autumn-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Fall_beech_leaves_in_sun.jpg[Fall beech leaves in sun]
@@ -182,6 +327,11 @@ author and licence; follow the links for the original and the licence text.
 | Alexis Lours
 | https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
 
+| `frog-1.jpg`
+| https://commons.wikimedia.org/wiki/File:The_Green_and_Golden_Bell_Frog.jpg[The Green and Golden Bell Frog]
+| Bernard Spragg. NZ
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
 | `glacier-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Everest,_Nuptse,_Khumbu_Glacier,_Nepal,_Himalayas.jpg[Everest, Nuptse, Khumbu Glacier, Nepal, Himalayas]
 | Vyacheslav Argenberg
@@ -192,20 +342,85 @@ author and licence; follow the links for the original and the licence text.
 | Wilfredor
 | http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
 
+| `hedgehog-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Erinaceus_roumanicus_2020_G2.jpg[Erinaceus roumanicus 2020 G2]
+| George Chernilevsky
+| Public domain
+
+| `hedgehog-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Hedgehog_on_grass_in_the_morning.jpg[Hedgehog on grass in the morning]
+| byapryl
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `helicopter-1.jpg`
+| https://commons.wikimedia.org/wiki/File:LAPD_Bell_206_Jetranger.jpg[LAPD Bell 206 Jetranger]
+| Mfield - Matthew Field, http://www.photography.mattfield.com
+| https://creativecommons.org/licenses/by/2.5[CC BY 2.5]
+
+| `helicopter-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Rescue_exercise_RCA_2012.jpg[Rescue exercise RCA 2012]
+| Letartean
+| https://creativecommons.org/licenses/by/3.0[CC BY 3.0]
+
+| `horse-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Horses_grazing_at_Trunkol_meadow,_Jammu_and_Kashmir,_India_(crop).jpg[Horses grazing at Trunkol meadow, Jammu and Kashmir, India (crop)]
+| UnpetitproleX
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `horse-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Horse_and_Cow_Meadow_(19149432840).jpg[Horse and Cow Meadow (19149432840)]
+| Pacific Southwest Region 5
+| Public domain
+
 | `icecream-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Ice_cream_cone_with_spoon.jpg[Ice cream cone with spoon]
 | Thegreatmutata
 | http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `knife-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Banana_knife_holder_(DSCF8463).jpg[Banana knife holder (DSCF8463)]
+| Trougnouf (Benoit Brummer), Les cuirs d'Agathe
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
 
 | `lake-reflection-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Mount_Hood_reflected_in_Mirror_Lake,_Oregon.jpg[Mount Hood reflected in Mirror Lake, Oregon]
 | Oregon's Mt. Hood Territory.
 | Public domain
 
+| `lamp-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Shattered_light_fixture_3.jpg[Shattered light fixture 3]
+| W.carter
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `lamp-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Staircase_of_the_BGK_Building_(26620981474).jpg[Staircase of the BGK Building (26620981474)]
+| Bart Lumber
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `lavender-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Lavender_field_at_La_Seigneurie_de_l%27%C3%8Ele_d%27Orl%C3%A9ans_2.jpg[Lavender field at La Seigneurie de l'Île d'Orléans 2]
+| Wilfredor
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `lavender-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Lavender_field_in_bloom.jpg[Lavender field in bloom]
+| Robert Brink
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
 | `lighthouse-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Enoshima_Sea_Candle_-_Samuel_Cocking_Garden_-_Enoshima,_Japan_-_DSC07797.jpg[Enoshima Sea Candle - Samuel Cocking Garden - Enoshima, Japan - DSC07797]
 | Daderot
 | http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `mosque-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Sultan_Omar_Ali_Saifuddin_Mosque_02.jpg[Sultan Omar Ali Saifuddin Mosque 02]
+| sam garza from Los Angeles, USA
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `mosque-2.jpg`
+| https://commons.wikimedia.org/wiki/File:New_Mosque,_Istanbul,_from_Bosphorus.jpg[New Mosque, Istanbul, from Bosphorus]
+| Till Niermann
+| https://creativecommons.org/licenses/by/3.0[CC BY 3.0]
 
 | `motorcycle-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Norton_Motorcycle.jpg[Norton Motorcycle]
@@ -227,6 +442,26 @@ author and licence; follow the links for the original and the licence text.
 | Wagner Machado Carlos Lemes from Goiânia, Brazil
 | https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
 
+| `pagoda-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Hankyuji_Taishi_Hyoto_Pref02s3s4272.jpg[Hankyuji Taishi Hyoto Pref02s3s4272]
+| 663highland
+| https://creativecommons.org/licenses/by/2.5[CC BY 2.5]
+
+| `pagoda-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Naungdawgyi_Pagoda_Night.jpg[Naungdawgyi Pagoda Night]
+| Philip Nalangan
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `palm-beach-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Koh_Mak_(island),_Thailand,_Palm_trees_on_the_beach.jpg[Koh Mak (island), Thailand, Palm trees on the beach]
+| Vyacheslav Argenberg
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `palm-beach-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Malapascua_(island),_Palm_trees_on_the_sandy_beach,_Philippines.jpg[Malapascua (island), Palm trees on the sandy beach, Philippines]
+| Vyacheslav Argenberg
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
 | `parrot-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Ara_ararauna_Luc_Viatour.jpg[Ara ararauna Luc Viatour]
 | Luc Viatour
@@ -242,6 +477,46 @@ author and licence; follow the links for the original and the licence text.
 | Sander Spek
 | Public domain
 
+| `piano-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Steinway_grand_piano_-_pedals.jpg[Steinway grand piano - pedals]
+| Fanoftheworld
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `pumpkin-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Cucurbita_2011_G1.jpg[Cucurbita 2011 G1]
+| George Chernilevsky
+| Public domain
+
+| `pyramid-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Great_Pyramid_of_Giza_and_Egyptian_sky.jpg[Great Pyramid of Giza and Egyptian sky]
+| L-BBE
+| https://creativecommons.org/licenses/by/3.0[CC BY 3.0]
+
+| `pyramid-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Giza_Pyramid_Complex_(46172758924).jpg[Giza Pyramid Complex (46172758924)]
+| Nina R from Africa
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `rabbit-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Oryctolagus_cuniculus_Rcdo.jpg[Oryctolagus cuniculus Rcdo]
+| JM Ligero Loarte
+| https://creativecommons.org/licenses/by/3.0[CC BY 3.0]
+
+| `rabbit-2.jpg`
+| https://commons.wikimedia.org/wiki/File:European_rabbit_(Oryctolagus_cuniculus)_kitten.jpg[European rabbit (Oryctolagus cuniculus) kitten]
+| Alexis Lours
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `rainforest-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Cheow_Lan_Lake,_Rainforest,_Khao_Sok,_Thailand.jpg[Cheow Lan Lake, Rainforest, Khao Sok, Thailand]
+| Vyacheslav Argenberg
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `rainforest-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Palawan_Island,_Tropical_rainforest,_Philippines.jpg[Palawan Island, Tropical rainforest, Philippines]
+| Vyacheslav Argenberg
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
 | `rose-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Red_rose_in_Mykolaiv.jpg[Red rose in Mykolaiv]
 | Serhio Magpie
@@ -250,6 +525,16 @@ author and licence; follow the links for the original and the licence text.
 | `sailboat-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Vents_du_Sud_-_Le_Grau-du-Roi_03.jpg[Vents du Sud - Le Grau-du-Roi 03]
 | Christian Ferrer
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `scissors-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Scissors_above.jpg[Scissors above]
+| Knites
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `scissors-2.jpg`
+| https://commons.wikimedia.org/wiki/File:An_old_type_scissors_at_Kakinada.jpg[An old type scissors at Kakinada]
+| Adityamadhav83
 | https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
 
 | `sheep-1.jpg`
@@ -262,10 +547,50 @@ author and licence; follow the links for the original and the licence text.
 | Gordon Leggett
 | https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
 
+| `skyscraper-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Hong_Kong_skyscrapers_in_a_night_of_typhoon.jpg[Hong Kong skyscrapers in a night of typhoon]
+| Wilfredor
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `skyscraper-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Skyline_of_Skyscrapers_in_Taipei_Xinyi_District.jpg[Skyline of Skyscrapers in Taipei Xinyi District]
+| MiNe
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `snow-forest-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Snowy_road_Sosonka_2013_G1.jpg[Snowy road Sosonka 2013 G1]
+| George Chernilevsky
+| Public domain
+
+| `snow-forest-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Snowy_Forest_Path_in_Winter.jpg[Snowy Forest Path in Winter]
+| Fagev869
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
 | `sports-car-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Beautiful_yellow_sports_car_(28915228247).jpg[Beautiful yellow sports car (28915228247)]
 | bluesbby from Mountain View, USA
 | https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `squirrel-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Wiewi%C3%B3rka_w_Parku_Bednarskiego_w_Krakowie,_20241117_0903_2741.jpg[Wiewiórka w Parku Bednarskiego w Krakowie, 20241117 0903 2741]
+| Jakub Hałun
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `squirrel-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Red_squirrel_(52870194200).jpg[Red squirrel (52870194200)]
+| U.S. Fish and Wildlife Service - Midwest Region
+| Public domain
+
+| `staircase-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Spiral_staircase_in_the_Vatican_Museums_from_bottom_02.jpg[Spiral staircase in the Vatican Museums from bottom 02]
+| Wilfredor
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `staircase-2.jpg`
+| https://commons.wikimedia.org/wiki/File:2012-11-06_09-57-49-fort-du-mt-bart.jpg[2012-11-06 09-57-49-fort-du-mt-bart]
+| Thomas Bresson
+| https://creativecommons.org/licenses/by/3.0[CC BY 3.0]
 
 | `steam-train-1.jpg`
 | https://commons.wikimedia.org/wiki/File:JA1271_crossing_the_Otaki_River.jpg[JA1271 crossing the Otaki River]
@@ -302,10 +627,40 @@ author and licence; follow the links for the original and the licence text.
 | George Chernilevsky
 | Public domain
 
+| `telescope-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Ritchey%E2%80%93Chr%C3%A9tien_at_Kickapoo_Valley_Reserve_2-b.jpg[Ritchey–Chrétien at Kickapoo Valley Reserve 2-b]
+| Photo Brainandforce, edited from raw by Cart
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `telescope-2.jpg`
+| https://commons.wikimedia.org/wiki/File:James_Webb_Space_Telescope_Mirror37.jpg[James Webb Space Telescope Mirror37]
+| NASA/MSFC/David Higginbotham/Emmett Given
+| Public domain
+
+| `tent-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Camping_tent_on_tarp.jpg[Camping tent on tarp]
+| Eden Aviv
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
+
+| `tent-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Zagedan_Ridge,_Camping_tent,_Caucasus_Mountains.jpg[Zagedan Ridge, Camping tent, Caucasus Mountains]
+| Vyacheslav Argenberg
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
 | `tiger-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Panthera_tigris_altaica_13_-_Buffalo_Zoo.jpg[Panthera tigris altaica 13 - Buffalo Zoo]
 | Dave Pape
 | Public domain
+
+| `tomatoes-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Tomato_plant_2026_G2.jpg[Tomato plant 2026 G2]
+| George Chernilevsky
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `tomatoes-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Tomatoes_at_a_market_in_Maracaibo.jpg[Tomatoes at a market in Maracaibo]
+| Wilfredor
+| http://creativecommons.org/publicdomain/zero/1.0/deed.en[CC0]
 
 | `tool-drill-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Cordless_electric_(screw)_drill.jpg[Cordless electric (screw) drill]
@@ -345,6 +700,16 @@ author and licence; follow the links for the original and the licence text.
 | `typewriter-1.jpg`
 | https://commons.wikimedia.org/wiki/File:Olympia_Simplex.jpg[Olympia Simplex]
 | Sammlung der Medien und Wissenschaft
+| https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
+
+| `umbrella-1.jpg`
+| https://commons.wikimedia.org/wiki/File:Red_Umbrella_1.jpg[Red Umbrella 1]
+| DLG Images
+| https://creativecommons.org/licenses/by/2.0[CC BY 2.0]
+
+| `umbrella-2.jpg`
+| https://commons.wikimedia.org/wiki/File:Umbrella_China.jpg[Umbrella China]
+| Philip Nalangan
 | https://creativecommons.org/licenses/by/4.0[CC BY 4.0]
 
 | `violin-1.jpg`

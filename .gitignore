@@ -11,3 +11,5 @@ models/*
 /bin/
 *.test
 /imgsearch
+docs/demo-images/.cache/
+__pycache__/
