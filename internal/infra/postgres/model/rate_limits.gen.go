@@ -13,7 +13,7 @@ const TableNameRateLimit = "rate_limits"
 // RateLimit mapped from table <rate_limits>
 type RateLimit struct {
 	Key         string    `gorm:"column:key;primaryKey" json:"key"`
-	WindowStart time.Time `gorm:"column:window_start;primaryKey" json:"window_start"`
+	WindowStart time.Time `gorm:"column:window_start;primaryKey;default:date_trunc('minute', now())" json:"window_start"`
 	Hits        int32     `gorm:"column:hits;not null" json:"hits"`
 }
 

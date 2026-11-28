@@ -142,7 +142,7 @@ func (s *Store) Ping(ctx context.Context) error {
 func (s *Store) Images() *ImageRepo               { return &ImageRepo{q: s.q} }
 func (s *Store) Users() *UserRepo                 { return &UserRepo{q: s.q} }
 func (s *Store) RefreshTokens() *RefreshTokenRepo { return &RefreshTokenRepo{q: s.q} }
-func (s *Store) RateLimits() *RateLimitRepo       { return &RateLimitRepo{db: s.db} }
+func (s *Store) RateLimits() *RateLimitRepo       { return &RateLimitRepo{q: s.q} }
 
 // zapLogger adapts gorm's logger to zap. Only errors and slow queries are logged; ErrRecordNotFound and
 // ErrDuplicatedKey (a unique violation the repositories turn into a conflict) are normal control flow and

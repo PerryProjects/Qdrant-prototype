@@ -42,10 +42,11 @@ CREATE UNIQUE INDEX images_s3_key_key ON images (s3_key);
 -- keyset pagination of the library view
 CREATE INDEX images_created_idx ON images (created_at DESC, id DESC);
 
--- Fixed-window request counters shared by all API replicas (login/refresh rate limit).
+-- Fixed-window request counters shared by all API replicas (login/refresh rate limit). The window comes from the
+-- database clock (the default), so replicas with skewed clocks still agree.
 CREATE TABLE rate_limits (
     key          text        NOT NULL,
-    window_start timestamptz NOT NULL,
+    window_start timestamptz NOT NULL DEFAULT date_trunc('minute', now()),
     hits         integer     NOT NULL,
     PRIMARY KEY (key, window_start)
 );

@@ -174,7 +174,9 @@ func (r *ImageRepo) List(ctx context.Context, limit int, after string) ([]domain
 		if err != nil {
 			return nil, "", err
 		}
-		q = q.Where(field.NewUnsafeFieldRaw("(created_at, id) < (?, ?)", c.createdAt, c.id))
+		// (created_at, id) < cursor. The first condition lets Postgres start the index scan at the cursor; the
+		// second only decides between rows of the same created_at.
+		q = q.Where(i.CreatedAt.Lte(c.createdAt), field.Or(i.CreatedAt.Lt(c.createdAt), i.ID.Lt(c.id)))
 	}
 	ms, err := q.Find()
 	if err != nil {

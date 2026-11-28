@@ -8,6 +8,7 @@ import (
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gen"
+	"gorm.io/gen/field"
 	"gorm.io/gorm"
 )
 
@@ -36,7 +37,11 @@ func main() {
 		g.GenerateModel("users"),
 		g.GenerateModel("refresh_tokens"),
 		g.GenerateModel("images"),
-		g.GenerateModel("rate_limits"),
+		// gen cuts the column default at the "::" of its cast; GORM only needs to know that there is one (it then
+		// leaves a zero window_start out of the INSERT, so the database clock picks the window).
+		g.GenerateModel("rate_limits", gen.FieldGORMTag("window_start", func(tag field.GormTag) field.GormTag {
+			return tag.Set("default", "date_trunc('minute', now())")
+		})),
 	)
 	g.Execute()
 }
