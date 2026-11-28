@@ -109,6 +109,10 @@ func defaults() map[string]any {
 
 		"embedder.addr": "localhost:8082",
 
+		"search.min_score":      0.07, // cosine; tuned for SigLIP 2 Base
+		"search.relative_score": 0.6,
+		"search.cache_size":     1000,
+
 		"rabbitmq.url": "",
 
 		"worker.concurrency":  2,

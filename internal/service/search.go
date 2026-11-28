@@ -50,7 +50,10 @@ type SearchDeps struct {
 type Search struct {
 	SearchDeps
 
-	presignTTL time.Duration
+	presignTTL    time.Duration
+	minScore      float32
+	relativeScore float32
+	cache         *queryCache
 }
 
 // SearchOption configures NewSearch.
@@ -58,6 +61,19 @@ type SearchOption func(*Search)
 
 // WithSearchPresignTTL sets how long result URLs stay valid (default 15 minutes).
 func WithSearchPresignTTL(d time.Duration) SearchOption { return func(s *Search) { s.presignTTL = d } }
+
+// WithMinScore drops hits whose cosine similarity is below floor. Without a cut-off a query always returns
+// the `limit` nearest images, however unrelated (default 0 = off; the right value depends on the model).
+func WithMinScore(floor float32) SearchOption { return func(s *Search) { s.minScore = floor } }
+
+// WithRelativeScore drops hits that score less than ratio times the best hit (0..1, default 0 = off). It
+// keeps a result list short when a query has a few clear matches.
+func WithRelativeScore(ratio float32) SearchOption {
+	return func(s *Search) { s.relativeScore = ratio }
+}
+
+// WithQueryCache keeps the embeddings of the last `size` distinct queries (default 0 = off).
+func WithQueryCache(size int) SearchOption { return func(s *Search) { s.cache = newQueryCache(size) } }
 
 // NewSearch creates the service.
 func NewSearch(deps SearchDeps, opts ...SearchOption) *Search {
@@ -99,22 +115,9 @@ func (s *Search) Search(ctx context.Context, query string, limit int) (SearchRes
 		return SearchResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "limit must be between 1 and 50")
 	}
 
-	emb, err := s.Embedder.EmbedText(ctx, query)
-	if errors.Is(err, embedding.ErrInvalidInput) {
-		return SearchResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "the query could not be processed")
-	}
+	emb, cached, err := s.embedQuery(ctx, query)
 	if err != nil {
-		s.Log.Errorw("query embedding failed", "err", err)
-		return SearchResult{}, domain.NewError(domain.KindUnavailable, "embedding_unavailable", "the embedding service is unavailable").
-			Wrap(err)
-	}
-	if emb.Model != s.Model {
-		s.Log.Errorw("sidecar model differs from the indexed model", "sidecar", emb.Model, "expected", s.Model)
-		return SearchResult{}, domain.NewError(
-			domain.KindUnavailable,
-			"model_changed",
-			"the embedding model changed; restart the service and re-index",
-		)
+		return SearchResult{}, err
 	}
 
 	hits, err := s.Vectors.Search(ctx, emb.Embedding, limit, s.Model)
@@ -123,6 +126,11 @@ func (s *Search) Search(ctx context.Context, query string, limit int) (SearchRes
 		return SearchResult{}, domain.NewError(domain.KindUnavailable, "search_unavailable", "the vector search is unavailable").
 			Wrap(err)
 	}
+
+	if !cached {
+		s.cache.put(query, emb) // only a successful search proves the model matches the index
+	}
+	hits = s.cutoff(hits)
 
 	ids := make([]uuid.UUID, 0, len(hits))
 	for _, h := range hits {
@@ -152,4 +160,44 @@ func (s *Search) Search(ctx context.Context, query string, limit int) (SearchRes
 		out.Hits = append(out.Hits, Hit{Image: img, URL: url, Score: h.Score})
 	}
 	return out, nil
+}
+
+// embedQuery returns the embedding of the query (from the cache if possible) and whether it came from there.
+// It refuses an embedding of another model than the indexed one.
+func (s *Search) embedQuery(ctx context.Context, query string) (embedding.Result, bool, error) {
+	emb, cached := s.cache.get(query)
+	if !cached {
+		var err error
+		emb, err = s.Embedder.EmbedText(ctx, query)
+		if errors.Is(err, embedding.ErrInvalidInput) {
+			return emb, false, domain.NewError(domain.KindInvalid, "invalid_input", "the query could not be processed")
+		}
+		if err != nil {
+			s.Log.Errorw("query embedding failed", "err", err)
+			return emb, false, domain.NewError(
+				domain.KindUnavailable, "embedding_unavailable", "the embedding service is unavailable",
+			).Wrap(err)
+		}
+	}
+	if emb.Model != s.Model {
+		s.Log.Errorw("sidecar model differs from the indexed model", "sidecar", emb.Model, "expected", s.Model)
+		return emb, false, domain.NewError(
+			domain.KindUnavailable, "model_changed", "the embedding model changed; restart the service and re-index",
+		)
+	}
+	return emb, cached, nil
+}
+
+// cutoff drops the tail of the (best-first) hits that is too weak to be a match.
+func (s *Search) cutoff(hits []qdrant.Hit) []qdrant.Hit {
+	if len(hits) == 0 {
+		return hits
+	}
+	floor := max(s.minScore, s.relativeScore*hits[0].Score)
+	for i, h := range hits {
+		if h.Score < floor {
+			return hits[:i]
+		}
+	}
+	return hits
 }

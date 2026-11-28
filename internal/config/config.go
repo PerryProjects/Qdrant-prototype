@@ -25,6 +25,7 @@ type Config struct {
 	S3       S3       `mapstructure:"s3"`
 	Qdrant   Qdrant   `mapstructure:"qdrant"`
 	Embedder Embedder `mapstructure:"embedder"`
+	Search   Search   `mapstructure:"search"`
 	RabbitMQ RabbitMQ `mapstructure:"rabbitmq"`
 	Worker   Worker   `mapstructure:"worker"`
 }
@@ -59,6 +60,15 @@ type Auth struct {
 	LoginRatePerMin   int           `mapstructure:"login_rate_per_min"` // per client IP; 0 disables
 	BootstrapEmail    string        `mapstructure:"bootstrap_email"`    // creates this admin on `serve` if no user exists
 	BootstrapPassword string        `mapstructure:"bootstrap_password"`
+}
+
+// Search tunes which results are shown. The scores are cosine similarities, whose scale depends on the
+// model: the defaults suit SigLIP 2 Base (measured on a labelled set of ~180 images); set both cut-offs to 0
+// for another model until you have measured it.
+type Search struct {
+	MinScore      float64 `mapstructure:"min_score"`      // hits below this cosine similarity are dropped; 0 = off
+	RelativeScore float64 `mapstructure:"relative_score"` // hits below this fraction of the best hit are dropped; 0 = off
+	CacheSize     int     `mapstructure:"cache_size"`     // distinct query embeddings kept in memory; 0 = off
 }
 
 type Postgres struct {
@@ -140,6 +150,13 @@ func (c *Config) Validate(needs Need) error {
 	}
 	if needs&NeedEmbedder != 0 {
 		req(c.Embedder.Addr != "", "embedder.addr", "required (host:port of the gRPC endpoint)")
+		req(c.Search.MinScore >= 0 && c.Search.MinScore <= 1, "search.min_score", "must be between 0 and 1")
+		req(
+			c.Search.RelativeScore >= 0 && c.Search.RelativeScore <= 1,
+			"search.relative_score",
+			"must be between 0 and 1",
+		)
+		req(c.Search.CacheSize >= 0, "search.cache_size", "must not be negative")
 	}
 	if needs&NeedRabbitMQ != 0 {
 		req(c.RabbitMQ.URL != "", "rabbitmq.url", "required (env RABBITMQ_URL)")

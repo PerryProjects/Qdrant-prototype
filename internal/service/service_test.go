@@ -239,7 +239,6 @@ func TestListAndGetAddPresignedURLs(t *testing.T) {
 
 func hit(id uuid.UUID, score float32) qdrant.Hit {
 	h := qdrant.Hit{ID: id.String(), Score: score}
-	h.Payload.ImageID, h.Payload.Model = id.String(), "m1"
 	return h
 }
 
@@ -322,5 +321,87 @@ func TestReindexScopes(t *testing.T) {
 	m.enqueueErr = errors.New("rabbit down")
 	if _, err = admin.Reindex(context.Background(), service.ScopeAll); domain.KindOf(err) != domain.KindUnavailable {
 		t.Fatalf("queue down: %v", err)
+	}
+}
+
+func TestSearchCutsOffWeakHits(t *testing.T) {
+	t.Parallel()
+	ids := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New()}
+	scores := []float32{0.12, 0.11, 0.05, 0.02}
+	build := func() *mem {
+		m := newMem()
+		for i, id := range ids {
+			m.rows[id] = domain.Image{ID: id, S3Key: "images/" + id.String(), Filename: id.String() + ".jpg"}
+			m.hits = append(m.hits, hit(id, scores[i]))
+		}
+		return m
+	}
+	for name, tc := range map[string]struct {
+		opts []service.SearchOption
+		want int
+	}{
+		"no cut-off shows everything":     {nil, 4},
+		"minimum score only":              {[]service.SearchOption{service.WithMinScore(0.07)}, 2},
+		"relative to the best hit only":   {[]service.SearchOption{service.WithRelativeScore(0.5)}, 2},
+		"both (0.6 x 0.12 = 0.072)":       {[]service.SearchOption{service.WithMinScore(0.07), service.WithRelativeScore(0.6)}, 2},
+		"stricter relative cut-off":       {[]service.SearchOption{service.WithRelativeScore(0.95)}, 1},
+		"best hit below the minimum":      {[]service.SearchOption{service.WithMinScore(0.2)}, 0},
+		"minimum can drop the whole tail": {[]service.SearchOption{service.WithMinScore(0.11)}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			res, err := searchService(build(), tc.opts...).Search(context.Background(), "hund", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Hits) != tc.want {
+				t.Fatalf("got %d hits, want %d", len(res.Hits), tc.want)
+			}
+		})
+	}
+}
+
+func TestSearchCachesQueryEmbeddings(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	s := searchService(m, service.WithQueryCache(2))
+	ctx := context.Background()
+	for _, q := range []string{"a", "a", "b", "a", "c", "a"} {
+		if _, err := s.Search(ctx, q, 5); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a, b, c miss; the second and fourth "a" hit; "c" evicts "b"; the last "a" is still cached.
+	if got := m.embedCalls.Load(); got != 3 {
+		t.Fatalf("sidecar called %d times, want 3", got)
+	}
+	nocache := newMem()
+	if _, err := searchService(nocache).Search(ctx, "a", 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := searchService(nocache).Search(ctx, "a", 5); err != nil {
+		t.Fatal(err)
+	}
+	if got := nocache.embedCalls.Load(); got != 2 {
+		t.Fatalf("without a cache every query reaches the sidecar, got %d calls", got)
+	}
+}
+
+func TestSearchDoesNotCacheAFailedEmbedding(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	m.embedErr = errors.New("sidecar down")
+	s := searchService(m, service.WithQueryCache(4))
+	for range 2 {
+		if _, err := s.Search(context.Background(), "x", 5); err == nil {
+			t.Fatal("want an error")
+		}
+	}
+	m.embedErr = nil
+	if _, err := s.Search(context.Background(), "x", 5); err != nil {
+		t.Fatalf("after recovery the query must work: %v", err)
+	}
+	if got := m.embedCalls.Load(); got != 3 {
+		t.Fatalf("calls = %d, want 3 (failures are not cached)", got)
 	}
 }

@@ -2,6 +2,7 @@ package qdrant_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -98,15 +99,15 @@ func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 		hits[1].ID != "00000000-0000-0000-0000-000000000002" {
 		t.Fatalf("unexpected ranking: %+v", hits)
 	}
-	if hits[0].Payload.Model != "m1" || hits[0].Payload.ImageID != hits[0].ID || hits[0].Score < hits[1].Score {
-		t.Fatalf("payload/score wrong: %+v", hits)
+	if hits[0].Score < hits[1].Score {
+		t.Fatalf("scores must be descending: %+v", hits)
 	}
 	// Vectors of another model must never show up.
 	all, err := c.Search(ctx, []float32{1, 0, 0}, 10, "m1")
 	must(err)
 	for _, h := range all {
-		if h.Payload.Model != "m1" {
-			t.Fatalf("leaked vector of model %q", h.Payload.Model)
+		if h.ID == "00000000-0000-0000-0000-000000000004" {
+			t.Fatal("leaked a vector of another model")
 		}
 	}
 	// Upsert is idempotent per image ID.
@@ -188,5 +189,29 @@ func TestEnsureCollectionToleratesAReplicaCreatingItFirst(t *testing.T) {
 	}
 	if err := qdrant.New(srv.URL, "imgs").EnsureCollection(context.Background(), 8); err == nil {
 		t.Fatal("a collection another replica created with a different size must still be rejected")
+	}
+}
+
+func TestOutagesAreRecognisable(t *testing.T) {
+	t.Parallel()
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer down.Close()
+	ctx := context.Background()
+	if _, err := qdrant.New(down.URL, "c").Search(ctx, []float32{1}, 1, "m"); !errors.Is(err, qdrant.ErrUnavailable) {
+		t.Fatalf("HTTP 503 must read as unavailable, got %v", err)
+	}
+	if _, err := qdrant.New("http://127.0.0.1:1", "c").
+		Search(ctx, []float32{1}, 1, "m"); !errors.Is(
+		err,
+		qdrant.ErrUnavailable,
+	) {
+		t.Fatalf("a refused connection must read as unavailable, got %v", err)
+	}
+	f := qdranttest.New()
+	defer f.Close()
+	if _, err := qdrant.New(f.URL, "missing").Search(ctx, []float32{1}, 1, "m"); errors.Is(err, qdrant.ErrUnavailable) {
+		t.Fatalf("a 404 is a client error, not an outage: %v", err)
 	}
 }

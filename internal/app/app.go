@@ -234,7 +234,12 @@ func (c *Container) Images() *service.Images {
 func (c *Container) Search() *service.Search {
 	return service.NewSearch(service.SearchDeps{
 		Embedder: c.Embedder, Vectors: c.Vectors, Images: c.Store.Images(), Blobs: c.Blobs, Log: c.Log, Model: c.Model,
-	}, service.WithSearchPresignTTL(c.Config.S3.PresignTTL))
+	},
+		service.WithSearchPresignTTL(c.Config.S3.PresignTTL),
+		service.WithMinScore(float32(c.Config.Search.MinScore)),
+		service.WithRelativeScore(float32(c.Config.Search.RelativeScore)),
+		service.WithQueryCache(c.Config.Search.CacheSize),
+	)
 }
 
 // Admin builds the operator use cases (needs WithPostgres, WithPublisher).
