@@ -13,21 +13,18 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/translate"
 )
 
 type (
 	// TextEmbedder turns a query into a vector.
 	TextEmbedder interface {
-		EmbedText(ctx context.Context, text string) (embedding.Result, error)
+		EmbedText(ctx context.Context, text string) (domain.Embedding, error)
 	}
 	// VectorSearcher finds the nearest image vectors.
 	VectorSearcher interface {
-		Search(ctx context.Context, vector []float32, limit int, model string) ([]qdrant.Hit, error)
+		Search(ctx context.Context, vector []float32, limit int, model string) ([]domain.VectorHit, error)
 		// Recommend finds the vectors nearest to the stored vectors of the given images (without them).
-		Recommend(ctx context.Context, positive []string, limit int, model string) ([]qdrant.Hit, error)
+		Recommend(ctx context.Context, positive []string, limit int, model string) ([]domain.VectorHit, error)
 		// Vectors returns stored vectors; unknown IDs are missing from the result.
 		Vectors(ctx context.Context, ids []string) (map[string][]float32, error)
 	}
@@ -162,7 +159,7 @@ func (s *Search) Refine(ctx context.Context, query string, limit int, ref Refine
 	if err != nil {
 		return SearchResult{}, err
 	}
-	vector, refined, err := s.refine(ctx, prepared.embedding.Embedding, ref)
+	vector, refined, err := s.refine(ctx, prepared.embedding.Vector, ref)
 	if err != nil {
 		return SearchResult{}, err
 	}
@@ -268,7 +265,7 @@ func vectorNorm(v []float32) float32 {
 // hits turns vector hits into results: it keeps the vector store's ranking and leaves out hits without a
 // database row (deleted or orphaned) and images that are not indexed (e.g. a failed re-index left the old
 // vector behind).
-func (s *Search) hits(ctx context.Context, found []qdrant.Hit) ([]Hit, error) {
+func (s *Search) hits(ctx context.Context, found []domain.VectorHit) ([]Hit, error) {
 	ids := make([]uuid.UUID, 0, len(found))
 	for _, h := range found {
 		if id, err := uuid.Parse(h.ID); err == nil {
@@ -301,7 +298,7 @@ func (s *Search) hits(ctx context.Context, found []qdrant.Hit) ([]Hit, error) {
 
 // preparedQuery is what a text query turns into: the vector, and the English text it was computed from.
 type preparedQuery struct {
-	embedding  embedding.Result
+	embedding  domain.Embedding
 	translated string // empty when the vector is that of the query as typed
 	complete   bool   // false when the translation failed: the result is not cached, so a later try can succeed
 }
@@ -314,7 +311,7 @@ func (s *Search) embedQuery(ctx context.Context, query string) (preparedQuery, b
 	if !cached {
 		text, translated, complete := s.translate(ctx, query)
 		emb, err := s.Embedder.EmbedText(ctx, text)
-		if errors.Is(err, embedding.ErrInvalidInput) {
+		if errors.Is(err, domain.ErrPermanent) {
 			return prepared, false, domain.NewError(
 				domain.KindInvalid,
 				"invalid_input",
@@ -352,7 +349,7 @@ func (s *Search) translate(ctx context.Context, query string) (string, string, b
 	}
 	english, err := s.Translator.Translate(ctx, query)
 	if err != nil {
-		if !errors.Is(err, translate.ErrUnavailable) { // an unreachable model is logged once by the client's users
+		if !errors.Is(err, domain.ErrBackendDown) { // an unreachable translator is not worth a line per search
 			s.Log.Warnw("query translation failed, searching the query as typed", "err", err)
 		}
 		return query, "", false
@@ -365,7 +362,7 @@ func (s *Search) translate(ctx context.Context, query string) (string, string, b
 
 // cutoff drops the tail of the (best-first) hits that is too weak to be a match. The minimum score applies only
 // when absolute is set (a plain text query).
-func (s *Search) cutoff(hits []qdrant.Hit, absolute bool) []qdrant.Hit {
+func (s *Search) cutoff(hits []domain.VectorHit, absolute bool) []domain.VectorHit {
 	if len(hits) == 0 {
 		return hits
 	}

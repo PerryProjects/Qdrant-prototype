@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant/qdranttest"
 )
@@ -25,7 +26,7 @@ func checkRecommendAndVectors(t *testing.T, c *qdrant.Client) {
 		t.Fatal(err)
 	}
 	a, b, far, old := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-	err := c.UpsertBatch(ctx, []qdrant.Point{
+	err := c.UpsertBatch(ctx, []domain.VectorPoint{
 		{ID: a, Vector: []float32{1, 0, 0}, Model: "m1"},
 		{ID: b, Vector: []float32{0.9, 0.1, 0}, Model: "m1"},
 		{ID: far, Vector: []float32{0, 1, 0}, Model: "m1"},

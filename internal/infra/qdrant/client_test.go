@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant/qdranttest"
 )
@@ -69,25 +70,25 @@ func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 	must(
 		c.UpsertBatch(
 			ctx,
-			[]qdrant.Point{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{1, 0, 0}, Model: "m1"}},
+			[]domain.VectorPoint{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{1, 0, 0}, Model: "m1"}},
 		),
 	)
 	must(
 		c.UpsertBatch(
 			ctx,
-			[]qdrant.Point{{ID: "00000000-0000-0000-0000-000000000002", Vector: []float32{0.9, 0.1, 0}, Model: "m1"}},
+			[]domain.VectorPoint{{ID: "00000000-0000-0000-0000-000000000002", Vector: []float32{0.9, 0.1, 0}, Model: "m1"}},
 		),
 	)
 	must(
 		c.UpsertBatch(
 			ctx,
-			[]qdrant.Point{{ID: "00000000-0000-0000-0000-000000000003", Vector: []float32{0, 1, 0}, Model: "m1"}},
+			[]domain.VectorPoint{{ID: "00000000-0000-0000-0000-000000000003", Vector: []float32{0, 1, 0}, Model: "m1"}},
 		),
 	)
 	must(
 		c.UpsertBatch(
 			ctx,
-			[]qdrant.Point{
+			[]domain.VectorPoint{
 				{ID: "00000000-0000-0000-0000-000000000004", Vector: []float32{1, 0, 0}, Model: "old-model"},
 			},
 		),
@@ -114,7 +115,7 @@ func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 	must(
 		c.UpsertBatch(
 			ctx,
-			[]qdrant.Point{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{0, 0, 1}, Model: "m1"}},
+			[]domain.VectorPoint{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{0, 0, 1}, Model: "m1"}},
 		),
 	)
 	if n := f.Points("imgs"); n != 4 {
@@ -148,7 +149,7 @@ func TestUpsertBatchIsOneRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(f.Requests)
-	pts := []qdrant.Point{
+	pts := []domain.VectorPoint{
 		{ID: "00000000-0000-0000-0000-00000000000a", Vector: []float32{1, 0}, Model: "m"},
 		{ID: "00000000-0000-0000-0000-00000000000b", Vector: []float32{0, 1}, Model: "m"},
 		{ID: "00000000-0000-0000-0000-00000000000c", Vector: []float32{1, 1}, Model: "m"},

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 )
 
@@ -44,7 +45,7 @@ func TestAgainstRealQdrant(t *testing.T) {
 	}
 
 	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()}
-	points := []qdrant.Point{
+	points := []domain.VectorPoint{
 		{ID: ids[0], Vector: []float32{1, 0, 0}, Model: "m1"},
 		{ID: ids[1], Vector: []float32{0.9, 0.1, 0}, Model: "m1"},
 		{ID: ids[2], Vector: []float32{0, 1, 0}, Model: "m1"},
@@ -66,7 +67,7 @@ func TestAgainstRealQdrant(t *testing.T) {
 	}
 
 	// Upserting the same ID overwrites instead of adding a point.
-	if err = c.UpsertBatch(ctx, []qdrant.Point{{ID: ids[0], Vector: []float32{0, 0, 1}, Model: "m1"}}); err != nil {
+	if err = c.UpsertBatch(ctx, []domain.VectorPoint{{ID: ids[0], Vector: []float32{0, 0, 1}, Model: "m1"}}); err != nil {
 		t.Fatal(err)
 	}
 	var info struct {

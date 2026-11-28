@@ -22,11 +22,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/outage"
 )
 
 // ErrUnavailable means the service could not be reached (or is cooling down after a failure).
-var ErrUnavailable = errors.New("translate: translation service unavailable")
+var ErrUnavailable = domain.ClassError("translate: translation service unavailable", domain.ErrBackendDown)
 
 const (
 	maxOutputRunes = 200 // a longer answer is not a translation of a search query

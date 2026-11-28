@@ -119,11 +119,11 @@ func TestInfoAndSingles(t *testing.T) {
 		t.Fatalf("info = %+v, %v", info, err)
 	}
 	r, err := c.EmbedText(ctx, "hallo")
-	if err != nil || r.Model != "m" || r.Dim != 2 || len(r.Embedding) != 2 || r.Embedding[0] != 5 {
+	if err != nil || r.Model != "m" || len(r.Vector) != 2 || r.Vector[0] != 5 {
 		t.Fatalf("text = %+v, %v", r, err)
 	}
 	r, err = c.EmbedImage(ctx, []byte("abc"))
-	if err != nil || r.Embedding[0] != 3 {
+	if err != nil || r.Vector[0] != 3 {
 		t.Fatalf("image = %+v, %v", r, err)
 	}
 }
@@ -136,10 +136,10 @@ func TestBatchKeepsOrderAndReportsItemErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b.Items) != 3 || b.Model != "m" || b.Dim != 2 {
+	if len(b.Items) != 3 || b.Model != "m" || len(b.Items[0].Vector) != 2 {
 		t.Fatalf("batch = %+v", b)
 	}
-	if b.Items[0].Embedding[0] != 1 || b.Items[2].Embedding[0] != 3 {
+	if b.Items[0].Vector[0] != 1 || b.Items[2].Vector[0] != 3 {
 		t.Fatalf("order not kept: %+v", b.Items)
 	}
 	if !errors.Is(b.Items[1].Err, embedding.ErrInvalidInput) ||
@@ -212,8 +212,8 @@ func TestLargeBatchIsSplitByItemLimit(t *testing.T) {
 		t.Fatalf("%v, %d items", err, len(b.Items))
 	}
 	for i, it := range b.Items {
-		if it.Embedding[0] != float32(i+1) {
-			t.Fatalf("item %d out of order: %v", i, it.Embedding)
+		if it.Vector[0] != float32(i+1) {
+			t.Fatalf("item %d out of order: %v", i, it.Vector)
 		}
 	}
 	if got := f.requests; len(got) != 3 || got[0] != 4 || got[1] != 4 || got[2] != 2 {

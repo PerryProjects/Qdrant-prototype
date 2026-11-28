@@ -85,11 +85,11 @@ func run() error {
 			fmt.Fprintln(os.Stderr, "skipped", names[i], it.Err)
 			continue
 		}
-		out.Images[names[i]] = it.Embedding
+		out.Images[names[i]] = it.Vector
 	}
 	for i, it := range embedded.Items {
 		if it.Err == nil {
-			out.Texts[texts[i]] = it.Embedding
+			out.Texts[texts[i]] = it.Vector
 		}
 	}
 	data, err := json.Marshal(out)

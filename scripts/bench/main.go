@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
 )
 
@@ -187,7 +188,7 @@ func load(dir string) ([][]byte, []string, error) {
 }
 
 // embedImages sends count images starting at index start (cycling through blobs) as one request.
-func embedImages(ctx context.Context, c *embedding.Client, blobs [][]byte, start, count int) (embedding.Batch, error) {
+func embedImages(ctx context.Context, c *embedding.Client, blobs [][]byte, start, count int) (domain.EmbeddingBatch, error) {
 	chunk := make([][]byte, count)
 	for i := range chunk {
 		chunk[i] = blobs[(start+i)%len(blobs)]
@@ -261,10 +262,10 @@ func dump(ctx context.Context, c *embedding.Client, blobs [][]byte, names []stri
 		Texts  map[string][]float32 `json:"texts"`
 	}{map[string][]float32{}, map[string][]float32{}}
 	for i, it := range imgs.Items {
-		res.Images[names[i]] = it.Embedding
+		res.Images[names[i]] = it.Vector
 	}
 	for i, it := range txts.Items {
-		res.Texts[texts[i]] = it.Embedding
+		res.Texts[texts[i]] = it.Vector
 	}
 	raw, err := json.Marshal(res)
 	if err != nil {

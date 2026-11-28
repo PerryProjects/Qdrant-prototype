@@ -12,6 +12,7 @@ import (
 
 	amqp "github.com/rabbitmq/amqp091-go"
 
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/rabbitmq"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
 )
@@ -103,17 +104,17 @@ func TestDoneRetryAndAttemptCounting(t *testing.T) {
 	var attempts []int
 	var forced atomic.Bool
 	var calls atomic.Int32
-	stop := run(t, url, func(_ context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
+	stop := run(t, url, func(_ context.Context, items []domain.QueuedJob) []domain.JobOutcome {
 		attempts = append(attempts, items[0].Attempt)
 		forced.Store(items[0].Job.Force)
 		if calls.Add(1) < 3 {
-			return []rabbitmq.Outcome{rabbitmq.Retry}
+			return []domain.JobOutcome{domain.JobRetry}
 		}
-		return []rabbitmq.Outcome{rabbitmq.Done}
+		return []domain.JobOutcome{domain.JobDone}
 	})
 	defer stop()
 
-	if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "img-1", Force: true}); err != nil {
+	if err = pub.Enqueue(context.Background(), domain.IndexJob{ImageID: "img-1", Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "3 deliveries", func() bool { return calls.Load() == 3 })
@@ -131,12 +132,12 @@ func TestDeadLetter(t *testing.T) {
 	}
 	defer pub.Close()
 	var calls atomic.Int32
-	stop := run(t, url, func(_ context.Context, _ []rabbitmq.Item) []rabbitmq.Outcome {
+	stop := run(t, url, func(_ context.Context, _ []domain.QueuedJob) []domain.JobOutcome {
 		calls.Add(1)
-		return []rabbitmq.Outcome{rabbitmq.Dead}
+		return []domain.JobOutcome{domain.JobDead}
 	})
 	defer stop()
-	if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "img-dead"}); err != nil {
+	if err = pub.Enqueue(context.Background(), domain.IndexJob{ImageID: "img-dead"}); err != nil {
 		t.Fatal(err)
 	}
 	// A malformed message must not poison the queue either.
@@ -164,14 +165,14 @@ func TestEnqueueBeforeConsumerAndRestart(t *testing.T) {
 	}
 	defer pub.Close()
 	for range 5 {
-		if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "pre"}); err != nil {
+		if err = pub.Enqueue(context.Background(), domain.IndexJob{ImageID: "pre"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var n atomic.Int32
-	stop := run(t, url, func(_ context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
+	stop := run(t, url, func(_ context.Context, items []domain.QueuedJob) []domain.JobOutcome {
 		n.Add(int32(len(items)))
-		return make([]rabbitmq.Outcome, len(items)) // all Done
+		return make([]domain.JobOutcome, len(items)) // all Done
 	})
 	waitFor(t, "5 messages", func() bool { return n.Load() == 5 })
 	stop()
@@ -186,7 +187,7 @@ func TestBatchesAreFormedAndOutcomesAppliedPerItem(t *testing.T) {
 	defer pub.Close()
 	// Queue 10 jobs BEFORE the consumer starts, so batches fill up without waiting.
 	for i := range 10 {
-		if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: fmt.Sprintf("img-%d", i)}); err != nil {
+		if err = pub.Enqueue(context.Background(), domain.IndexJob{ImageID: fmt.Sprintf("img-%d", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -203,19 +204,19 @@ func TestBatchesAreFormedAndOutcomesAppliedPerItem(t *testing.T) {
 			rabbitmq.WithConcurrency(1),
 			rabbitmq.WithRetryDelay(retryDelay),
 		},
-		func(_ context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
+		func(_ context.Context, items []domain.QueuedJob) []domain.JobOutcome {
 			mu.Lock()
 			defer mu.Unlock()
 			sizes = append(sizes, len(items))
-			out := make([]rabbitmq.Outcome, len(items))
+			out := make([]domain.JobOutcome, len(items))
 			for i, it := range items {
 				switch {
 				case it.Job.ImageID == "img-3":
-					out[i] = rabbitmq.Dead // one item of a batch goes dead ...
+					out[i] = domain.JobDead // one item of a batch goes dead ...
 				case it.Job.ImageID == "img-5" && it.Attempt == 1:
-					out[i] = rabbitmq.Retry // ... another is retried once ...
+					out[i] = domain.JobRetry // ... another is retried once ...
 				default:
-					out[i] = rabbitmq.Done // ... the rest succeed
+					out[i] = domain.JobDone // ... the rest succeed
 					seenDone[it.Job.ImageID] = true
 				}
 			}
@@ -260,15 +261,15 @@ func TestPartialBatchIsDispatchedAfterBatchWait(t *testing.T) {
 			rabbitmq.WithConcurrency(1),
 			rabbitmq.WithRetryDelay(retryDelay),
 		},
-		func(_ context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
+		func(_ context.Context, items []domain.QueuedJob) []domain.JobOutcome {
 			got <- len(items)
-			return make([]rabbitmq.Outcome, len(items))
+			return make([]domain.JobOutcome, len(items))
 		},
 	)
 	defer stop()
 	start := time.Now()
 	for range 2 {
-		if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "x"}); err != nil {
+		if err = pub.Enqueue(context.Background(), domain.IndexJob{ImageID: "x"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -297,14 +298,14 @@ func TestInFlightBatchIsNotCancelledByShutdown(t *testing.T) {
 
 	started, release := make(chan struct{}), make(chan struct{})
 	seen := make(chan error, 1)
-	stop := run(t, url, func(ctx context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
+	stop := run(t, url, func(ctx context.Context, items []domain.QueuedJob) []domain.JobOutcome {
 		close(started)
 		<-release
 		seen <- ctx.Err() // the consumer was told to stop meanwhile
-		return make([]rabbitmq.Outcome, len(items))
+		return make([]domain.JobOutcome, len(items))
 	})
 	defer stop()
-	if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "in-flight"}); err != nil {
+	if err = pub.Enqueue(context.Background(), domain.IndexJob{ImageID: "in-flight"}); err != nil {
 		t.Fatal(err)
 	}
 	<-started
@@ -333,17 +334,17 @@ func TestDeferDoesNotCountAnAttempt(t *testing.T) {
 	defer pub.Close()
 	var mu sync.Mutex
 	var attempts []int
-	stop := run(t, url, func(_ context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
+	stop := run(t, url, func(_ context.Context, items []domain.QueuedJob) []domain.JobOutcome {
 		mu.Lock()
 		defer mu.Unlock()
 		attempts = append(attempts, items[0].Attempt)
 		if len(attempts) < 3 {
-			return []rabbitmq.Outcome{rabbitmq.Defer}
+			return []domain.JobOutcome{domain.JobDefer}
 		}
-		return []rabbitmq.Outcome{rabbitmq.Done}
+		return []domain.JobOutcome{domain.JobDone}
 	})
 	defer stop()
-	if err = pub.Enqueue(context.Background(), rabbitmq.Job{ImageID: "waits-for-the-sidecar"}); err != nil {
+	if err = pub.Enqueue(context.Background(), domain.IndexJob{ImageID: "waits-for-the-sidecar"}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "three deliveries", func() bool { mu.Lock(); defer mu.Unlock(); return len(attempts) >= 3 })

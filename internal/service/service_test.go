@@ -18,7 +18,6 @@ import (
 
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 	"github.com/perryprojects/qdrant-prototype/internal/logging"
 	"github.com/perryprojects/qdrant-prototype/internal/service"
 )
@@ -34,7 +33,7 @@ type mem struct {
 	enqueueErr error
 	jobs       []job
 
-	hits        []qdrant.Hit
+	hits        []domain.VectorHit
 	lastLimit   int
 	lastModel   string
 	lastQuery   []float32
@@ -143,25 +142,25 @@ func (m *mem) Translate(_ context.Context, text string) (string, error) {
 	}
 	return text, nil
 }
-func (m *mem) EmbedText(_ context.Context, text string) (embedding.Result, error) {
+func (m *mem) EmbedText(_ context.Context, text string) (domain.Embedding, error) {
 	m.embedCalls.Add(1)
 	m.mu.Lock()
 	m.embedded = append(m.embedded, text)
 	m.mu.Unlock()
 	if m.embedErr != nil {
-		return embedding.Result{}, m.embedErr
+		return domain.Embedding{}, m.embedErr
 	}
 	model := m.embedModel
 	if model == "" {
 		model = "m1"
 	}
-	return embedding.Result{Model: model, Dim: 2, Embedding: []float32{1, 0}}, nil
+	return domain.Embedding{Model: model, Vector: []float32{1, 0}}, nil
 }
-func (m *mem) Search(_ context.Context, vector []float32, limit int, model string) ([]qdrant.Hit, error) {
+func (m *mem) Search(_ context.Context, vector []float32, limit int, model string) ([]domain.VectorHit, error) {
 	m.lastLimit, m.lastModel, m.lastQuery = limit, model, vector
 	return m.hits, nil
 }
-func (m *mem) Recommend(_ context.Context, positive []string, limit int, model string) ([]qdrant.Hit, error) {
+func (m *mem) Recommend(_ context.Context, positive []string, limit int, model string) ([]domain.VectorHit, error) {
 	m.lastLimit, m.lastModel, m.recommended = limit, model, positive
 	return m.hits, nil
 }
@@ -278,8 +277,8 @@ func TestListAndGetAddPresignedURLs(t *testing.T) {
 	}
 }
 
-func hit(id uuid.UUID, score float32) qdrant.Hit {
-	h := qdrant.Hit{ID: id.String(), Score: score}
+func hit(id uuid.UUID, score float32) domain.VectorHit {
+	h := domain.VectorHit{ID: id.String(), Score: score}
 	return h
 }
 
@@ -295,7 +294,7 @@ func TestSearchKeepsRankingSkipsOrphans(t *testing.T) {
 	a, b, orphan := uuid.New(), uuid.New(), uuid.New()
 	m.rows[a] = domain.Image{ID: a, S3Key: "images/a", Filename: "a.jpg", Status: domain.StatusIndexed}
 	m.rows[b] = domain.Image{ID: b, S3Key: "images/b", Filename: "b.jpg", Status: domain.StatusIndexed}
-	m.hits = []qdrant.Hit{hit(b, 0.9), hit(orphan, 0.8), hit(a, 0.5)}
+	m.hits = []domain.VectorHit{hit(b, 0.9), hit(orphan, 0.8), hit(a, 0.5)}
 
 	res, err := searchService(m).Search(context.Background(), "  hund am strand ", 5)
 	if err != nil {
@@ -459,7 +458,7 @@ func TestSearchHidesImagesThatAreNotIndexed(t *testing.T) {
 		m.rows[id] = domain.Image{ID: id, S3Key: "images/" + id.String(), Filename: id.String() + ".jpg", Status: st}
 	}
 	// a failed re-index leaves the old vector in the store; the image must not be found through it
-	m.hits = []qdrant.Hit{hit(failed, 0.9), hit(ok, 0.8), hit(pending, 0.7)}
+	m.hits = []domain.VectorHit{hit(failed, 0.9), hit(ok, 0.8), hit(pending, 0.7)}
 	res, err := searchService(m).Search(context.Background(), "hund", 10)
 	if err != nil {
 		t.Fatal(err)

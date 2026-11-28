@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,11 +13,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/rabbitmq"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/s3"
 )
 
 type (
@@ -32,11 +28,11 @@ type (
 	}
 	// Embedder turns images into vectors.
 	Embedder interface {
-		EmbedImages(ctx context.Context, images [][]byte) (embedding.Batch, error)
+		EmbedImages(ctx context.Context, images [][]byte) (domain.EmbeddingBatch, error)
 	}
 	// Vectors stores the vectors.
 	Vectors interface {
-		UpsertBatch(ctx context.Context, points []qdrant.Point) error
+		UpsertBatch(ctx context.Context, points []domain.VectorPoint) error
 	}
 )
 
@@ -84,35 +80,27 @@ func New(deps Deps, model string, opts ...Option) *Indexer {
 
 var errSkip = errors.New("already indexed with current model")
 
-type permanentError struct{ error }
-
-func (p permanentError) Unwrap() error { return p.error }
-
 // errModelChanged: the sidecar now serves another model than the one this worker was started for.
 var errModelChanged = errors.New("sidecar model changed")
 
 // isOutage reports whether a dependency is down or changed underneath the worker. Such jobs wait and are
 // retried without using up attempts: the job is fine, so it must not end up as "failed".
 func isOutage(err error) bool {
-	return errors.Is(err, embedding.ErrUnavailable) || errors.Is(err, qdrant.ErrUnavailable) ||
-		errors.Is(err, s3.ErrUnavailable) || errors.Is(err, postgres.ErrUnavailable) ||
-		errors.Is(err, errModelChanged)
-}
-
-func isPermanent(err error) bool {
-	return errors.Is(err, embedding.ErrInvalidInput) || errors.Is(err, s3.ErrNotFound) ||
-		errors.As(err, new(permanentError))
+	return errors.Is(err, domain.ErrBackendDown) || errors.Is(err, errModelChanged)
 }
 
 // slot tracks one queue item through the pipeline. err == nil && !done means "still in progress".
 type slot struct {
-	item rabbitmq.Item
+	item domain.QueuedJob
 	id   uuid.UUID
 	img  domain.Image
 	data []byte
 	vec  []float32
 	err  error
 	done bool // finished without error (indexed, skipped or duplicate)
+	// public is the reason shown to users when the job fails for good. The API shows it to every signed-in user,
+	// so it must not contain internal detail such as hosts or keys; the full error goes to the log.
+	public string
 }
 
 func (s *slot) fail(err error) { s.err = err }
@@ -120,7 +108,7 @@ func (s *slot) active() bool   { return s.err == nil && !s.done }
 
 // HandleBatch is a rabbitmq.BatchHandler. The expensive steps are shared by the whole batch: one
 // database query, one sidecar call, one Qdrant request and one status update.
-func (ix *Indexer) HandleBatch(ctx context.Context, items []rabbitmq.Item) []rabbitmq.Outcome {
+func (ix *Indexer) HandleBatch(ctx context.Context, items []domain.QueuedJob) []domain.JobOutcome {
 	slots := make([]*slot, len(items))
 	for i, it := range items {
 		slots[i] = &slot{item: it}
@@ -131,7 +119,7 @@ func (ix *Indexer) HandleBatch(ctx context.Context, items []rabbitmq.Item) []rab
 	ix.embed(ctx, slots) // 4. one sidecar call for everything that was fetched
 	ix.store(ctx, slots) // 5. one Qdrant request, one status update
 
-	out := make([]rabbitmq.Outcome, len(slots))
+	out := make([]domain.JobOutcome, len(slots))
 	var indexed int
 	for i, s := range slots {
 		out[i] = ix.outcome(ctx, s)
@@ -153,7 +141,7 @@ func parseIDs(slots []*slot) []uuid.UUID {
 		id, err := uuid.Parse(s.item.Job.ImageID)
 		switch {
 		case err != nil:
-			s.fail(permanentError{fmt.Errorf("invalid image id %q", s.item.Job.ImageID)})
+			s.fail(fmt.Errorf("%w: invalid image id %q", domain.ErrPermanent, s.item.Job.ImageID))
 		case first[id] != nil:
 			first[id].item.Job.Force = first[id].item.Job.Force || s.item.Job.Force
 			s.done = true
@@ -187,7 +175,7 @@ func (ix *Indexer) load(ctx context.Context, slots []*slot) {
 		img, ok := rows[s.id]
 		switch {
 		case !ok:
-			s.fail(permanentError{fmt.Errorf("image %s not in database", s.id)})
+			s.fail(fmt.Errorf("%w: image %s not in database", domain.ErrPermanent, s.id))
 		case !s.item.Job.Force && img.Status == domain.StatusIndexed && img.Model == ix.model:
 			s.fail(errSkip)
 		default:
@@ -208,6 +196,9 @@ func (ix *Indexer) fetch(ctx context.Context, slots []*slot) {
 			defer func() { <-sem }()
 			data, err := ix.Blobs.Get(ctx, s.img.S3Key, maxImageBytes)
 			if err != nil {
+				if errors.Is(err, domain.ErrPermanent) {
+					s.public = "the uploaded file is missing from storage"
+				}
 				s.fail(err)
 				return
 			}
@@ -230,7 +221,7 @@ func (ix *Indexer) embed(ctx context.Context, slots []*slot) {
 		return
 	}
 	batch, err := ix.Embedder.EmbedImages(ctx, images)
-	if errors.Is(err, embedding.ErrInvalidInput) && len(work) > 1 {
+	if errors.Is(err, domain.ErrPermanent) && len(work) > 1 {
 		// The request as a whole was refused (the sidecar's limits changed, or the request grew too big). That
 		// says nothing about the images: send them one by one, so only an image the sidecar refuses on its own
 		// is recorded as bad.
@@ -244,10 +235,13 @@ func (ix *Indexer) embed(ctx context.Context, slots []*slot) {
 }
 
 // applyEmbeddings records the sidecar's answer for the slots in work (in order).
-func (ix *Indexer) applyEmbeddings(work []*slot, batch embedding.Batch, err error) {
+func (ix *Indexer) applyEmbeddings(work []*slot, batch domain.EmbeddingBatch, err error) {
 	if err != nil {
 		for _, s := range work { // whole call failed: transient (or permanent if the sidecar says so)
 			s.fail(err)
+			if errors.Is(err, domain.ErrPermanent) {
+				s.public = err.Error() // the sidecar's reason (undecodable image, ...) is safe to show
+			}
 		}
 		return
 	}
@@ -267,8 +261,9 @@ func (ix *Indexer) applyEmbeddings(work []*slot, batch embedding.Batch, err erro
 	for i, s := range work {
 		if it := batch.Items[i]; it.Err != nil {
 			s.fail(it.Err) // only this image is bad
+			s.public = it.Err.Error()
 		} else {
-			s.vec = it.Embedding
+			s.vec = it.Vector
 			s.data = nil // free memory early
 		}
 	}
@@ -276,13 +271,13 @@ func (ix *Indexer) applyEmbeddings(work []*slot, batch embedding.Batch, err erro
 
 func (ix *Indexer) store(ctx context.Context, slots []*slot) {
 	var work []*slot
-	var points []qdrant.Point
+	var points []domain.VectorPoint
 	var ids []uuid.UUID
 	for _, s := range slots {
 		if s.active() {
 			work = append(work, s)
 			ids = append(ids, s.id)
-			points = append(points, qdrant.Point{ID: s.id.String(), Vector: s.vec, Model: ix.model})
+			points = append(points, domain.VectorPoint{ID: s.id.String(), Vector: s.vec, Model: ix.model})
 		}
 	}
 	if len(work) == 0 {
@@ -306,23 +301,23 @@ func (ix *Indexer) store(ctx context.Context, slots []*slot) {
 	}
 }
 
-func (ix *Indexer) outcome(ctx context.Context, s *slot) rabbitmq.Outcome {
+func (ix *Indexer) outcome(ctx context.Context, s *slot) domain.JobOutcome {
 	log := ix.Log.With("image_id", s.item.Job.ImageID, "attempt", s.item.Attempt)
 	err := s.err
 	switch {
 	case err == nil:
 		log.Debug("indexed")
-		return rabbitmq.Done
+		return domain.JobDone
 	case errors.Is(err, errSkip):
 		log.Debugw("skipped", "reason", err.Error())
-		return rabbitmq.Done
-	case isPermanent(err):
+		return domain.JobDone
+	case errors.Is(err, domain.ErrPermanent):
 		log.Errorw("permanent failure", "err", err)
-		ix.recordFailure(ctx, s.item.Job.ImageID, permanentMessage(err))
-		return rabbitmq.Dead
+		ix.recordFailure(ctx, s.item.Job.ImageID, cmp.Or(s.public, "the image could not be indexed"))
+		return domain.JobDead
 	case isOutage(err):
 		log.Warnw("dependency unavailable, deferring without using an attempt", "err", err)
-		return rabbitmq.Defer
+		return domain.JobDefer
 	case s.item.Attempt >= ix.maxAttempts:
 		log.Errorw("giving up after max attempts", "err", err)
 		ix.recordFailure(
@@ -330,24 +325,10 @@ func (ix *Indexer) outcome(ctx context.Context, s *slot) rabbitmq.Outcome {
 			s.item.Job.ImageID,
 			fmt.Sprintf("indexing failed after %d attempts; see the worker log", s.item.Attempt),
 		)
-		return rabbitmq.Dead
+		return domain.JobDead
 	default:
 		log.Warnw("transient failure, will retry", "err", err)
-		return rabbitmq.Retry
-	}
-}
-
-// permanentMessage is what users see for an image that can never be indexed. The stored text is shown by
-// the API to every signed-in user, so it must not contain internal detail such as hosts or keys; the full
-// error goes to the log. The sidecar's own "invalid input" text (undecodable image) is safe to show.
-func permanentMessage(err error) string {
-	switch {
-	case errors.Is(err, embedding.ErrInvalidInput):
-		return err.Error()
-	case errors.Is(err, s3.ErrNotFound):
-		return "the uploaded file is missing from storage"
-	default:
-		return "the image could not be indexed"
+		return domain.JobRetry
 	}
 }
 

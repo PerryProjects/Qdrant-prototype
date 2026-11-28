@@ -16,6 +16,7 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/outage"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres/query"
 )
@@ -62,7 +63,7 @@ type Store struct {
 
 // ErrUnavailable marks a database that cannot take the request right now (unreachable, shutting down, out of
 // connections).
-var ErrUnavailable = errors.New("postgres: unavailable")
+var ErrUnavailable = domain.ClassError("postgres: unavailable", domain.ErrBackendDown)
 
 // unavailable reports whether err means the database cannot take the request right now: a network failure, a
 // closed connection, a server that is starting up or shutting down (SQLSTATE 57P01-57P03), a failed

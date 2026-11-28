@@ -17,6 +17,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 )
 
 // payloadModel is the payload field that holds the embedding model; searches filter on it.
@@ -75,12 +77,6 @@ func New(baseURL, collection string, opts ...Option) *Client {
 	return c
 }
 
-// Hit is one search result: the image ID and its cosine similarity.
-type Hit struct {
-	ID    string  `json:"id"`
-	Score float32 `json:"score"`
-}
-
 type apiError struct {
 	Status int
 	Body   string
@@ -88,11 +84,12 @@ type apiError struct {
 
 // ErrUnavailable marks a Qdrant that cannot take the request right now (unreachable, overloaded, gateway
 // errors). It matches with [errors.Is], also for the HTTP errors below.
-var ErrUnavailable = errors.New("qdrant: unavailable")
+var ErrUnavailable = domain.ClassError("qdrant: unavailable", domain.ErrBackendDown)
 
-// Is lets [errors.Is] match ErrUnavailable for HTTP statuses that mean "try again later".
+// Is lets [errors.Is] match ErrUnavailable (and so domain.ErrBackendDown) for HTTP statuses that mean "try again
+// later".
 func (e *apiError) Is(target error) bool {
-	return target == ErrUnavailable &&
+	return (target == ErrUnavailable || target == domain.ErrBackendDown) &&
 		(e.Status == http.StatusTooManyRequests || e.Status >= http.StatusBadGateway && e.Status <= http.StatusGatewayTimeout)
 }
 
@@ -209,15 +206,8 @@ func (c *Client) ensureCollection(ctx context.Context, dim int, lostRace bool) e
 	return nil
 }
 
-// Point is one vector to store; its ID is the image UUID.
-type Point struct {
-	ID     string
-	Vector []float32
-	Model  string
-}
-
 // UpsertBatch stores (or overwrites) the vectors in a single request.
-func (c *Client) UpsertBatch(ctx context.Context, points []Point) error {
+func (c *Client) UpsertBatch(ctx context.Context, points []domain.VectorPoint) error {
 	if len(points) == 0 {
 		return nil
 	}
@@ -244,7 +234,7 @@ func modelFilter(model string, exclude ...string) map[string]any {
 }
 
 // query runs one Query API request and returns the hits (IDs and scores only).
-func (c *Client) query(ctx context.Context, query any, limit int, filter map[string]any) ([]Hit, error) {
+func (c *Client) query(ctx context.Context, query any, limit int, filter map[string]any) ([]domain.VectorHit, error) {
 	req := map[string]any{
 		"query":        query,
 		"limit":        limit,
@@ -253,23 +243,35 @@ func (c *Client) query(ctx context.Context, query any, limit int, filter map[str
 	}
 	var resp struct {
 		Result struct {
-			Points []Hit `json:"points"`
+			Points []struct {
+				ID    string  `json:"id"`
+				Score float32 `json:"score"`
+			} `json:"points"`
 		} `json:"result"`
 	}
 	if err := c.do(ctx, http.MethodPost, c.path("/points/query"), req, &resp); err != nil {
 		return nil, err
 	}
-	return resp.Result.Points, nil
+	hits := make([]domain.VectorHit, len(resp.Result.Points))
+	for i, p := range resp.Result.Points {
+		hits[i] = domain.VectorHit{ID: p.ID, Score: p.Score}
+	}
+	return hits, nil
 }
 
 // Search returns the nearest points, restricted to vectors produced by `model`.
-func (c *Client) Search(ctx context.Context, vector []float32, limit int, model string) ([]Hit, error) {
+func (c *Client) Search(ctx context.Context, vector []float32, limit int, model string) ([]domain.VectorHit, error) {
 	return c.query(ctx, vector, limit, modelFilter(model))
 }
 
 // Recommend returns the points nearest to the stored vectors of the `positive` points (Qdrant's recommend query,
 // strategy average_vector), restricted to `model` and without the examples themselves.
-func (c *Client) Recommend(ctx context.Context, positive []string, limit int, model string) ([]Hit, error) {
+func (c *Client) Recommend(
+	ctx context.Context,
+	positive []string,
+	limit int,
+	model string,
+) ([]domain.VectorHit, error) {
 	q := map[string]any{"recommend": map[string]any{"positive": positive, "strategy": "average_vector"}}
 	return c.query(ctx, q, limit, modelFilter(model, positive...))
 }

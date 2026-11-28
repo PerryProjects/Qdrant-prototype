@@ -3,7 +3,6 @@ package s3
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,14 +12,15 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/outage"
 )
 
 // ErrNotFound is returned when an object does not exist.
-var ErrNotFound = errors.New("s3: object not found")
+var ErrNotFound = domain.ClassError("s3: object not found", domain.ErrPermanent)
 
 // ErrUnavailable marks a store that cannot take the request right now (unreachable, overloaded, 5xx).
-var ErrUnavailable = errors.New("s3: unavailable")
+var ErrUnavailable = domain.ClassError("s3: unavailable", domain.ErrBackendDown)
 
 // Credentials are static access keys.
 type Credentials struct {

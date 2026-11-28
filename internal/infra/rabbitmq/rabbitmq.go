@@ -19,6 +19,8 @@ import (
 	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"go.uber.org/zap"
+
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 )
 
 const (
@@ -36,31 +38,16 @@ const (
 	handleTimeout      = 5 * time.Minute  // upper bound for one batch, so a hung dependency cannot block a worker
 )
 
-// Job asks the worker to (re-)index one image.
-type Job struct {
+// wireJob is the message body of a domain.IndexJob.
+type wireJob struct {
 	ImageID string `json:"image_id"`
-	// Force re-embeds even if the image is already indexed with the current model.
-	Force bool `json:"force,omitempty"`
+	Force   bool   `json:"force,omitempty"`
 }
 
-// Outcome tells the consumer what to do with a processed message.
-type Outcome int
-
-const (
-	Done  Outcome = iota // ack
-	Retry                // republish to the delayed retry queue; counts as an attempt
-	Dead                 // move to the dead-letter queue
-	Defer                // republish to the delayed retry queue without counting an attempt (a dependency is down)
-)
-
-// Item is one job of a batch; Attempt starts at 1.
-type Item struct {
-	Job     Job
-	Attempt int
-}
-
-// BatchHandler processes several jobs together and returns one Outcome per item, in order.
-type BatchHandler func(ctx context.Context, items []Item) []Outcome
+// BatchHandler processes several jobs together and returns one outcome per job, in order. Retry and Defer
+// republish the job to the delayed retry queue (Defer without counting an attempt), Dead moves it to the
+// dead-letter queue.
+type BatchHandler func(ctx context.Context, jobs []domain.QueuedJob) []domain.JobOutcome
 
 // Deps are the collaborators of the RabbitMQ layer.
 type Deps struct {
@@ -163,8 +150,8 @@ func (p *Publisher) Close() error {
 }
 
 // Enqueue publishes a job to the work queue and waits for the broker's confirmation.
-func (p *Publisher) Enqueue(ctx context.Context, job Job) error {
-	body, err := json.Marshal(job)
+func (p *Publisher) Enqueue(ctx context.Context, job domain.IndexJob) error {
+	body, err := json.Marshal(wireJob{ImageID: job.ImageID, Force: job.Force})
 	if err != nil {
 		return err
 	}
@@ -353,17 +340,20 @@ func processBatch(
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancel()
 
-	var items []Item
+	var items []domain.QueuedJob
 	var valid []amqp.Delivery
 	for _, d := range deliveries {
-		var job Job
+		var job wireJob
 		if err := json.Unmarshal(d.Body, &job); err != nil || job.ImageID == "" {
 			log.Errorw("dropping malformed job", "body", string(d.Body), "err", err)
 			_ = pub.publish(pctx, DeadQueue, d.Body, 0, 0)
 			_ = d.Ack(false)
 			continue
 		}
-		items = append(items, Item{Job: job, Attempt: attemptOf(d)})
+		items = append(items, domain.QueuedJob{
+			Job:     domain.IndexJob{ImageID: job.ImageID, Force: job.Force},
+			Attempt: attemptOf(d),
+		})
 		valid = append(valid, d)
 	}
 	if len(items) == 0 {
@@ -384,9 +374,9 @@ func processBatch(
 			"outcomes",
 			len(outcomes),
 		)
-		outcomes = make([]Outcome, len(items))
+		outcomes = make([]domain.JobOutcome, len(items))
 		for i := range outcomes {
-			outcomes[i] = Retry
+			outcomes[i] = domain.JobRetry
 		}
 	}
 	for i, d := range valid {
@@ -399,21 +389,21 @@ func finish(
 	pub *Publisher,
 	log *zap.SugaredLogger,
 	d amqp.Delivery,
-	it Item,
-	outcome Outcome,
+	it domain.QueuedJob,
+	outcome domain.JobOutcome,
 	retryDelay time.Duration,
 ) {
 	switch outcome {
-	case Done:
+	case domain.JobDone:
 		_ = d.Ack(false)
-	case Retry:
+	case domain.JobRetry:
 		if err := pub.publish(ctx, RetryQueue, d.Body, it.Attempt, retryDelay); err != nil {
 			log.Errorw("could not schedule retry, requeueing", "image_id", it.Job.ImageID, "err", err)
 			_ = d.Nack(false, true)
 			return
 		}
 		_ = d.Ack(false)
-	case Defer:
+	case domain.JobDefer:
 		// The next delivery must get the same attempt number again: attemptOf adds one to the header.
 		if err := pub.publish(ctx, RetryQueue, d.Body, max(it.Attempt-1, 0), retryDelay); err != nil {
 			log.Errorw("could not defer, requeueing", "image_id", it.Job.ImageID, "err", err)
@@ -421,7 +411,7 @@ func finish(
 			return
 		}
 		_ = d.Ack(false)
-	case Dead:
+	case domain.JobDead:
 		fallthrough
 	default:
 		if err := pub.publish(ctx, DeadQueue, d.Body, it.Attempt, 0); err != nil {
@@ -435,5 +425,5 @@ func finish(
 
 // EnqueueImage asks the worker to (re-)index one image.
 func (p *Publisher) EnqueueImage(ctx context.Context, id uuid.UUID, force bool) error {
-	return p.Enqueue(ctx, Job{ImageID: id.String(), Force: force})
+	return p.Enqueue(ctx, domain.IndexJob{ImageID: id.String(), Force: force})
 }

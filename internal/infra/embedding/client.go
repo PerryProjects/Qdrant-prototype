@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	pb "github.com/perryprojects/qdrant-prototype/internal/infra/embedding/embedderpb"
 )
 
@@ -35,11 +36,11 @@ const (
 
 // ErrInvalidInput marks input the sidecar cannot embed (undecodable image, empty text, ...).
 // Retrying will not help.
-var ErrInvalidInput = errors.New("embedding: invalid input")
+var ErrInvalidInput = domain.ClassError("embedding: invalid input", domain.ErrPermanent)
 
 // ErrUnavailable marks a sidecar that cannot take the call right now (down, overloaded, timed out). Callers
 // that process queued work should wait and try again without blaming the individual item.
-var ErrUnavailable = errors.New("embedding: sidecar unavailable")
+var ErrUnavailable = domain.ClassError("embedding: sidecar unavailable", domain.ErrBackendDown)
 
 const (
 	defaultMaxItems = 64
@@ -55,26 +56,6 @@ type Info struct {
 	MaxTextBatch    int
 	MaxRequestItems int
 	MaxRequestBytes int64
-}
-
-// Result is a single embedding.
-type Result struct {
-	Model     string
-	Dim       int
-	Embedding []float32
-}
-
-// Item is one slot of a batch result: either an embedding or the reason this item is invalid.
-type Item struct {
-	Embedding []float32
-	Err       error // wraps ErrInvalidInput
-}
-
-// Batch holds the results in request order.
-type Batch struct {
-	Model string
-	Dim   int
-	Items []Item
 }
 
 type Client struct {
@@ -140,34 +121,34 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 }
 
 // EmbedText embeds one text. For many texts use EmbedTexts.
-func (c *Client) EmbedText(ctx context.Context, text string) (Result, error) {
+func (c *Client) EmbedText(ctx context.Context, text string) (domain.Embedding, error) {
 	b, err := c.EmbedTexts(ctx, []string{text})
 	if err != nil {
-		return Result{}, err
+		return domain.Embedding{}, err
 	}
 	return single(b)
 }
 
 // EmbedImage embeds one image. For many images use EmbedImages.
-func (c *Client) EmbedImage(ctx context.Context, image []byte) (Result, error) {
+func (c *Client) EmbedImage(ctx context.Context, image []byte) (domain.Embedding, error) {
 	b, err := c.EmbedImages(ctx, [][]byte{image})
 	if err != nil {
-		return Result{}, err
+		return domain.Embedding{}, err
 	}
 	return single(b)
 }
 
-func single(b Batch) (Result, error) {
+func single(b domain.EmbeddingBatch) (domain.Embedding, error) {
 	it := b.Items[0]
 	if it.Err != nil {
-		return Result{}, it.Err
+		return domain.Embedding{}, it.Err
 	}
-	return Result{Model: b.Model, Dim: b.Dim, Embedding: it.Embedding}, nil
+	return domain.Embedding{Model: b.Model, Vector: it.Vector}, nil
 }
 
 // EmbedTexts embeds many texts; invalid ones are reported per item. A returned error means the
 // whole call failed (sidecar unreachable/overloaded/internal error) and may be retried as a unit.
-func (c *Client) EmbedTexts(ctx context.Context, texts []string) (Batch, error) {
+func (c *Client) EmbedTexts(ctx context.Context, texts []string) (domain.EmbeddingBatch, error) {
 	sizes := make([]int, len(texts))
 	for i, t := range texts {
 		sizes[i] = len(t)
@@ -179,7 +160,7 @@ func (c *Client) EmbedTexts(ctx context.Context, texts []string) (Batch, error) 
 
 // EmbedImages embeds many images; invalid ones are reported per item. Large batches are split into
 // several requests that respect the sidecar's item and byte limits.
-func (c *Client) EmbedImages(ctx context.Context, images [][]byte) (Batch, error) {
+func (c *Client) EmbedImages(ctx context.Context, images [][]byte) (domain.EmbeddingBatch, error) {
 	sizes := make([]int, len(images))
 	for i, im := range images {
 		sizes[i] = len(im)
@@ -193,9 +174,9 @@ func (c *Client) chunked(
 	ctx context.Context,
 	sizes []int,
 	call func(ctx context.Context, from, to int) (*pb.EmbedResponse, error),
-) (Batch, error) {
+) (domain.EmbeddingBatch, error) {
 	if len(sizes) == 0 {
-		return Batch{}, errors.New("embedding: empty batch")
+		return domain.EmbeddingBatch{}, errors.New("embedding: empty batch")
 	}
 	maxItems, maxBytes := int(c.maxItems.Load()), c.maxBytes.Load()
 	if maxItems <= 0 {
@@ -204,34 +185,41 @@ func (c *Client) chunked(
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxBytes
 	}
-	var out Batch
+	var out batch
 	for _, r := range splitRanges(sizes, maxItems, maxBytes) {
 		cctx, cancel := context.WithTimeout(ctx, c.timeout)
 		resp, err := call(cctx, r[0], r[1])
 		cancel()
 		if err != nil {
-			return Batch{}, wrap(err)
+			return domain.EmbeddingBatch{}, wrap(err)
 		}
 		if err = out.add(resp, r[0], r[1]-r[0]); err != nil {
-			return Batch{}, err
+			return domain.EmbeddingBatch{}, err
 		}
 	}
-	return out, nil
+	return out.EmbeddingBatch, nil
+}
+
+// batch collects the chunks of one call; dim must stay the same across them.
+type batch struct {
+	domain.EmbeddingBatch
+
+	dim int
 }
 
 // add validates one chunk response (count, model, dimension, outcomes) and appends its items.
 // first is the index of the chunk's first item in the whole batch, used in error messages.
-func (b *Batch) add(resp *pb.EmbedResponse, first, count int) error {
+func (b *batch) add(resp *pb.EmbedResponse, first, count int) error {
 	if len(resp.GetResults()) != count {
 		return fmt.Errorf("embedding: sidecar returned %d results for %d items", len(resp.GetResults()), count)
 	}
 	switch {
 	case b.Model == "":
-		b.Model, b.Dim = resp.GetModel(), int(resp.GetDim())
+		b.Model, b.dim = resp.GetModel(), int(resp.GetDim())
 	case b.Model != resp.GetModel():
 		return fmt.Errorf("embedding: model changed during a batch (%q -> %q)", b.Model, resp.GetModel())
-	case b.Dim != int(resp.GetDim()):
-		return fmt.Errorf("embedding: vector dimension changed during a batch (%d -> %d)", b.Dim, resp.GetDim())
+	case b.dim != int(resp.GetDim()):
+		return fmt.Errorf("embedding: vector dimension changed during a batch (%d -> %d)", b.dim, resp.GetDim())
 	}
 	for i, res := range resp.GetResults() {
 		switch o := res.GetOutcome().(type) {
@@ -241,9 +229,9 @@ func (b *Batch) add(resp *pb.EmbedResponse, first, count int) error {
 					"embedding: item %d has %d values for dim %d", first+i, len(o.Embedding.GetValues()), resp.GetDim(),
 				)
 			}
-			b.Items = append(b.Items, Item{Embedding: o.Embedding.GetValues()})
+			b.Items = append(b.Items, domain.EmbeddingItem{Vector: o.Embedding.GetValues()})
 		case *pb.ItemResult_InvalidInput:
-			b.Items = append(b.Items, Item{Err: fmt.Errorf("%w: %s", ErrInvalidInput, o.InvalidInput)})
+			b.Items = append(b.Items, domain.EmbeddingItem{Err: fmt.Errorf("%w: %s", ErrInvalidInput, o.InvalidInput)})
 		default:
 			return fmt.Errorf("embedding: item %d has no outcome", first+i)
 		}

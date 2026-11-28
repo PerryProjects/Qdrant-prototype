@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
-	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 	"github.com/perryprojects/qdrant-prototype/internal/service"
 )
 
@@ -68,7 +67,7 @@ func TestRefinedSearchUsesOnlyTheRelativeCutoff(t *testing.T) {
 		for _, id := range []uuid.UUID{a, b} {
 			indexed(m, id)
 		}
-		m.hits = []qdrant.Hit{hit(a, 0.05), hit(b, 0.045)} // below the minimum score of 0.07
+		m.hits = []domain.VectorHit{hit(a, 0.05), hit(b, 0.045)} // below the minimum score of 0.07
 		m.stored = map[string][]float32{liked.String(): {0, 1}}
 		return m
 	}
@@ -105,7 +104,7 @@ func TestSimilarRecommendsFromTheStoredVectorWithoutACutoff(t *testing.T) {
 	self, other := uuid.New(), uuid.New()
 	indexed(m, self)
 	indexed(m, other)
-	m.hits = []qdrant.Hit{hit(other, 0.01)} // far below any cut-off
+	m.hits = []domain.VectorHit{hit(other, 0.01)} // far below any cut-off
 
 	res, err := searchService(
 		m,
