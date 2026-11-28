@@ -30,6 +30,7 @@ const (
 	defaultCallTimeout = 2 * time.Minute // per embedding call
 	infoTimeout        = 10 * time.Second
 	framingReserve     = 1 << 20 // room for gRPC framing below the sidecar's request size limit
+	halfLimit          = 2       // the reserve never exceeds 1/halfLimit of the sidecar's byte limit
 )
 
 // ErrInvalidInput marks input the sidecar cannot embed (undecodable image, empty text, ...).
@@ -126,7 +127,10 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 		c.maxItems.Store(int64(r.GetMaxRequestItems()))
 	}
 	if r.GetMaxRequestBytes() > 0 {
-		c.maxBytes.Store(toInt64(r.GetMaxRequestBytes()) - framingReserve)
+		limit := toInt64(r.GetMaxRequestBytes())
+		// Keep room for framing, but never more than half the limit: with a small limit the reserve alone
+		// would leave nothing (or less), and the client would fall back to its large default.
+		c.maxBytes.Store(limit - min(framingReserve, limit/halfLimit))
 	}
 	return Info{
 		Model: r.GetModel(), Dim: int(r.GetDim()), Device: r.GetDevice(),
@@ -221,10 +225,13 @@ func (b *Batch) add(resp *pb.EmbedResponse, first, count int) error {
 	if len(resp.GetResults()) != count {
 		return fmt.Errorf("embedding: sidecar returned %d results for %d items", len(resp.GetResults()), count)
 	}
-	if b.Model == "" {
+	switch {
+	case b.Model == "":
 		b.Model, b.Dim = resp.GetModel(), int(resp.GetDim())
-	} else if b.Model != resp.GetModel() {
+	case b.Model != resp.GetModel():
 		return fmt.Errorf("embedding: model changed during a batch (%q -> %q)", b.Model, resp.GetModel())
+	case b.Dim != int(resp.GetDim()):
+		return fmt.Errorf("embedding: vector dimension changed during a batch (%d -> %d)", b.Dim, resp.GetDim())
 	}
 	for i, res := range resp.GetResults() {
 		switch o := res.GetOutcome().(type) {

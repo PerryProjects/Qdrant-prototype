@@ -30,6 +30,10 @@ type fakeSidecar struct {
 	requests []int // number of items per request
 	maxItems uint32
 	maxBytes uint64
+	// dims, if set, is the vector size announced in the response to the n-th request
+	dims []uint32
+	// bytesSeen is the size of the largest request payload
+	bytesSeen int
 }
 
 func (f *fakeSidecar) GetInfo(context.Context, *pb.InfoRequest) (*pb.InfoResponse, error) {
@@ -40,8 +44,16 @@ func (f *fakeSidecar) GetInfo(context.Context, *pb.InfoRequest) (*pb.InfoRespons
 func (f *fakeSidecar) answer(inputs []string) (*pb.EmbedResponse, error) {
 	f.mu.Lock()
 	f.requests = append(f.requests, len(inputs))
+	n, size := len(f.requests), 0
+	for _, in := range inputs {
+		size += len(in)
+	}
+	f.bytesSeen = max(f.bytesSeen, size)
 	f.mu.Unlock()
 	resp := &pb.EmbedResponse{Model: "m", Dim: 2}
+	if n-1 < len(f.dims) {
+		resp.Dim = f.dims[n-1]
+	}
 	for _, in := range inputs {
 		switch in {
 		case "boom":
@@ -223,5 +235,44 @@ func TestModelChangeInsideSplitBatchIsDetected(t *testing.T) {
 	); err == nil ||
 		!strings.Contains(err.Error(), "model changed") {
 		t.Fatalf("want model-changed error, got %v", err)
+	}
+}
+
+func TestASmallRequestLimitStillSplitsByBytes(t *testing.T) {
+	t.Parallel()
+	// the sidecar accepts 600 kB per request, less than the client's reserve for framing
+	f := &fakeSidecar{maxItems: 64, maxBytes: 600_000}
+	c := start(t, f)
+	ctx := context.Background()
+	if _, err := c.Info(ctx); err != nil {
+		t.Fatal(err)
+	}
+	images := make([][]byte, 6)
+	for i := range images {
+		images[i] = []byte(strings.Repeat("x", 200_000))
+	}
+	if _, err := c.EmbedImages(ctx, images); err != nil {
+		t.Fatal(err)
+	}
+	if f.bytesSeen > 600_000 {
+		t.Fatalf(
+			"a request carried %d bytes, over the sidecar's limit of 600000 (requests: %v)",
+			f.bytesSeen,
+			f.requests,
+		)
+	}
+}
+
+func TestVectorSizeMustBeTheSameInEveryChunk(t *testing.T) {
+	t.Parallel()
+	f := &fakeSidecar{maxItems: 2, maxBytes: 128 << 20, dims: []uint32{2, 3}}
+	c := start(t, f)
+	ctx := context.Background()
+	if _, err := c.Info(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.EmbedTexts(ctx, []string{"a", "b", "c", "d"})
+	if err == nil || !strings.Contains(err.Error(), "dimension") {
+		t.Fatalf("chunks with different vector sizes must be an error, got %v", err)
 	}
 }

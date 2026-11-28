@@ -22,6 +22,7 @@ const (
 	defaultMaxUpload  = 25 << 20
 	mebibyte          = 1 << 20
 	sniffLen          = 512 // bytes http.DetectContentType looks at
+	discardTimeout    = 10 * time.Second
 )
 
 type (
@@ -35,6 +36,8 @@ type (
 	}
 	// BlobStore holds the image bytes.
 	BlobStore interface {
+		// Delete removes an object; deleting a missing one is not an error.
+		Delete(ctx context.Context, key string) error
 		Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error
 		PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error)
 	}
@@ -154,6 +157,7 @@ func (s *Images) Upload(ctx context.Context, in UploadInput) (UploadResult, erro
 		SizeBytes:   in.Size,
 	}
 	if err = s.Repo.Insert(ctx, img); err != nil {
+		s.discardBlob(ctx, key) // without a record nothing could ever find or remove the object
 		return UploadResult{}, err
 	}
 	queued := true
@@ -163,6 +167,16 @@ func (s *Images) Upload(ctx context.Context, in UploadInput) (UploadResult, erro
 		queued = false
 	}
 	return UploadResult{ID: id, Queued: queued}, nil
+}
+
+// discardBlob removes an object that was stored for an upload that then failed. It is best effort and
+// must work even when the request's context is already cancelled.
+func (s *Images) discardBlob(ctx context.Context, key string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
+	defer cancel()
+	if err := s.Blobs.Delete(ctx, key); err != nil {
+		s.Log.Warnw("could not remove the object of a failed upload", "key", key, "err", err)
+	}
 }
 
 // Get returns one image with a download URL.

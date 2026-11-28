@@ -5,7 +5,7 @@ import { getImage, uploadImage } from '../api'
 import { formatBytes } from '../format'
 import StatusBadge, { type BadgeKind } from '../components/StatusBadge.vue'
 
-type State = 'waiting' | 'uploading' | 'pending' | 'indexed' | 'failed' | 'invalid' | 'timeout'
+type State = 'waiting' | 'uploading' | 'pending' | 'saved' | 'indexed' | 'failed' | 'invalid' | 'timeout'
 
 interface Row {
   key: number
@@ -24,6 +24,7 @@ const labels: Record<State, [BadgeKind, string]> = {
   waiting: ['busy', 'wartet auf Upload'],
   uploading: ['busy', 'wird hochgeladen'],
   pending: ['pending', 'wartet auf Indexierung'],
+  saved: ['pending', 'gespeichert, nicht eingeplant'],
   indexed: ['indexed', 'indexiert'],
   failed: ['failed', 'fehlgeschlagen'],
   invalid: ['failed', 'abgelehnt'],
@@ -92,6 +93,14 @@ async function upload(row: Row) {
   row.state = 'uploading'
   try {
     const res = await uploadImage(row.file)
+    if (!res.queued) {
+      // Stored, but the job queue could not be reached: nothing will index the image until an administrator
+      // re-indexes, so waiting and polling would only end in a time-out.
+      row.state = 'saved'
+      row.message =
+        'Das Bild ist gespeichert, die Indexierung konnte aber noch nicht eingeplant werden. Ein Administrator kann sie nachholen.'
+      return
+    }
     row.state = 'pending'
     // Polling runs independently of the upload slots.
     void poll(row, res.id)
@@ -161,7 +170,7 @@ async function poll(row: Row, id: string) {
         <span class="muted">{{ formatBytes(row.file.size) }}</span>
       </div>
       <StatusBadge :kind="labels[row.state][0]" :label="labels[row.state][1]" />
-      <p v-if="row.message" class="file-msg" :class="row.state === 'timeout' ? 'muted' : 'error'">
+      <p v-if="row.message" class="file-msg" :class="row.state === 'timeout' || row.state === 'saved' ? 'muted' : 'error'">
         {{ row.message }}
       </p>
     </li>

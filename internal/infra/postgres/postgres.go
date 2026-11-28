@@ -7,13 +7,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 	gormpg "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
+	"github.com/perryprojects/qdrant-prototype/internal/infra/outage"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres/query"
 )
 
@@ -55,6 +58,32 @@ func WithSlowQueryThreshold(d time.Duration) Option { return func(o *options) { 
 type Store struct {
 	db *gorm.DB
 	q  *query.Query
+}
+
+// ErrUnavailable marks a database that cannot take the request right now (unreachable, shutting down, out of
+// connections).
+var ErrUnavailable = errors.New("postgres: unavailable")
+
+// unavailable reports whether err means the database cannot take the request right now: a network failure, a
+// closed connection, a server that is starting up or shutting down (SQLSTATE 57P01-57P03), a failed
+// connection (class 08) or no free connection slots (53300).
+func unavailable(err error) bool {
+	if outage.Connectivity(err) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return strings.HasPrefix(pgErr.Code, "08") || strings.HasPrefix(pgErr.Code, "57P0") || pgErr.Code == "53300"
+}
+
+// wrap names the failed operation and marks outages with ErrUnavailable.
+func wrap(op string, err error) error {
+	if unavailable(err) {
+		return fmt.Errorf("postgres: %s: %w: %w", op, ErrUnavailable, err)
+	}
+	return fmt.Errorf("postgres: %s: %w", op, err)
 }
 
 // Open connects, configures the pool and verifies the connection.

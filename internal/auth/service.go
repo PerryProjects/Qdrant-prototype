@@ -170,8 +170,8 @@ func (s *Service) Refresh(ctx context.Context, token string) (Session, error) {
 		return Session{}, err
 	}
 	if err = s.Tokens.Rotate(ctx, rec.ID, next); err != nil {
-		if errors.Is(err, domain.ErrConflict) { // lost a race against a concurrent refresh with the same token
-			return s.accessOnly(u)
+		if errors.Is(err, domain.ErrConflict) {
+			return s.lostRotationRace(ctx, rec, u)
 		}
 		return Session{}, err
 	}
@@ -186,6 +186,18 @@ func (s *Service) Refresh(ctx context.Context, token string) (Session, error) {
 		RefreshToken:   raw,
 		RefreshExpires: next.ExpiresAt,
 	}, nil
+}
+
+// lostRotationRace handles a refresh whose rotation conflicted: the token was revoked after it was read. If a
+// concurrent refresh with the same token replaced it (two tabs), this caller gets an access token but no new
+// cookie. If it was revoked for another reason (a logout, a disabled account) the session is over and must not
+// receive a new access token.
+func (s *Service) lostRotationRace(ctx context.Context, rec domain.RefreshToken, u domain.User) (Session, error) {
+	now, err := s.Tokens.GetByHash(ctx, rec.Hash)
+	if err != nil || now.ReplacedBy == nil {
+		return Session{}, errInvalidRefresh
+	}
+	return s.accessOnly(u)
 }
 
 // handleRevoked deals with a presented token that was already used. Within the grace window after a

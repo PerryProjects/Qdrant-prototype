@@ -240,6 +240,9 @@ type memTokens struct {
 	mu   sync.Mutex
 	byID map[uuid.UUID]*domain.RefreshToken
 	clk  *clock
+	// beforeRotate runs once, without the lock, right before the next Rotate: it lets a test put another request
+	// between a refresh's token lookup and its rotation.
+	beforeRotate func()
 }
 
 func (m *memTokens) Create(_ context.Context, t domain.RefreshToken) error {
@@ -259,6 +262,10 @@ func (m *memTokens) GetByHash(_ context.Context, h string) (domain.RefreshToken,
 	return domain.RefreshToken{}, domain.NewError(domain.KindNotFound, "not_found", "nf")
 }
 func (m *memTokens) Rotate(_ context.Context, oldID uuid.UUID, next domain.RefreshToken) error {
+	if hook := m.beforeRotate; hook != nil {
+		m.beforeRotate = nil
+		hook()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	old := m.byID[oldID]
@@ -543,5 +550,48 @@ func TestCreateUserValidationAndBootstrap(t *testing.T) {
 	}
 	if again, _ := fresh.svc.Bootstrap(ctx, "root2@example.com", password); again {
 		t.Fatal("bootstrap must be idempotent")
+	}
+}
+
+func TestRefreshThatLosesTheRaceToALogoutIsRejected(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	s, err := f.svc.Login(ctx, "alice@example.com", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the user logs out between the refresh's token lookup and its rotation
+	f.tokens.beforeRotate = func() {
+		if lerr := f.svc.Logout(ctx, s.RefreshToken); lerr != nil {
+			t.Error(lerr)
+		}
+	}
+	if got, rerr := f.svc.Refresh(ctx, s.RefreshToken); !errors.Is(rerr, domain.ErrUnauthorized) {
+		t.Fatalf(
+			"a session that was just ended must not get a new access token, got one: %v, %v",
+			got.AccessToken != "",
+			rerr,
+		)
+	}
+}
+
+func TestRefreshThatLosesTheRaceToAnotherRefreshStillGetsAnAccessToken(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := context.Background()
+	s, err := f.svc.Login(ctx, "alice@example.com", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a second tab refreshes with the same cookie between the lookup and the rotation
+	f.tokens.beforeRotate = func() {
+		if _, rerr := f.svc.Refresh(ctx, s.RefreshToken); rerr != nil {
+			t.Error(rerr)
+		}
+	}
+	got, err := f.svc.Refresh(ctx, s.RefreshToken)
+	if err != nil || got.AccessToken == "" || got.RefreshToken != "" {
+		t.Fatalf("the loser of a harmless race gets an access token but no new cookie: %+v, %v", got, err)
 	}
 }

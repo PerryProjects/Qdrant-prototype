@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"iter"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -106,6 +107,12 @@ func (m *mem) Put(_ context.Context, key string, r io.Reader, size int64, _ stri
 		return errors.New("size mismatch: the full content must be streamed")
 	}
 	m.blobs[key] = b
+	return nil
+}
+func (m *mem) Delete(_ context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.blobs, key)
 	return nil
 }
 func (m *mem) PresignGet(_ context.Context, key string, _ time.Duration) (string, error) {
@@ -252,8 +259,8 @@ func TestSearchKeepsRankingSkipsOrphans(t *testing.T) {
 	t.Parallel()
 	m := newMem()
 	a, b, orphan := uuid.New(), uuid.New(), uuid.New()
-	m.rows[a] = domain.Image{ID: a, S3Key: "images/a", Filename: "a.jpg"}
-	m.rows[b] = domain.Image{ID: b, S3Key: "images/b", Filename: "b.jpg"}
+	m.rows[a] = domain.Image{ID: a, S3Key: "images/a", Filename: "a.jpg", Status: domain.StatusIndexed}
+	m.rows[b] = domain.Image{ID: b, S3Key: "images/b", Filename: "b.jpg", Status: domain.StatusIndexed}
 	m.hits = []qdrant.Hit{hit(b, 0.9), hit(orphan, 0.8), hit(a, 0.5)}
 
 	res, err := searchService(m).Search(context.Background(), "  hund am strand ", 5)
@@ -331,7 +338,9 @@ func TestSearchCutsOffWeakHits(t *testing.T) {
 	build := func() *mem {
 		m := newMem()
 		for i, id := range ids {
-			m.rows[id] = domain.Image{ID: id, S3Key: "images/" + id.String(), Filename: id.String() + ".jpg"}
+			m.rows[id] = domain.Image{
+				ID: id, S3Key: "images/" + id.String(), Filename: id.String() + ".jpg", Status: domain.StatusIndexed,
+			}
 			m.hits = append(m.hits, hit(id, scores[i]))
 		}
 		return m
@@ -403,5 +412,65 @@ func TestSearchDoesNotCacheAFailedEmbedding(t *testing.T) {
 	}
 	if got := m.embedCalls.Load(); got != 3 {
 		t.Fatalf("calls = %d, want 3 (failures are not cached)", got)
+	}
+}
+
+func TestSearchHidesImagesThatAreNotIndexed(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	ok, failed, pending := uuid.New(), uuid.New(), uuid.New()
+	for id, st := range map[uuid.UUID]domain.ImageStatus{
+		ok: domain.StatusIndexed, failed: domain.StatusFailed, pending: domain.StatusPending,
+	} {
+		m.rows[id] = domain.Image{ID: id, S3Key: "images/" + id.String(), Filename: id.String() + ".jpg", Status: st}
+	}
+	// a failed re-index leaves the old vector in the store; the image must not be found through it
+	m.hits = []qdrant.Hit{hit(failed, 0.9), hit(ok, 0.8), hit(pending, 0.7)}
+	res, err := searchService(m).Search(context.Background(), "hund", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].ID != ok {
+		t.Fatalf("only the indexed image may be returned, got %+v", res.Hits)
+	}
+}
+
+func TestRelativeCutoffDoesNotDropEverythingWhenTheBestScoreIsNegative(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	for i, score := range []float32{-0.05, -0.2} {
+		id := uuid.New()
+		m.rows[id] = domain.Image{
+			ID:       id,
+			S3Key:    "images/" + id.String(),
+			Filename: strconv.Itoa(i),
+			Status:   domain.StatusIndexed,
+		}
+		m.hits = append(m.hits, hit(id, score))
+	}
+	// 0.6 x -0.05 is -0.03, which is above the best hit itself: a naive floor would reject every result
+	res, err := searchService(m, service.WithRelativeScore(0.6)).Search(context.Background(), "hund", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) == 0 {
+		t.Fatal("the best hit must survive the relative cut-off")
+	}
+}
+
+func TestUploadDoesNotLeaveAnObjectBehindWhenTheRecordCannotBeInserted(t *testing.T) {
+	t.Parallel()
+	m := newMem()
+	m.insertErr = errors.New("postgres: connection reset")
+	svc := service.NewImages(service.ImageDeps{Repo: m, Blobs: m, Queue: m, Log: logging.Nop()})
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...)
+	_, err := svc.Upload(context.Background(), service.UploadInput{
+		OwnerID: uuid.New(), Filename: "a.png", Size: int64(len(png)), Content: bytes.NewReader(png),
+	})
+	if err == nil {
+		t.Fatal("the upload must fail when the record cannot be written")
+	}
+	if len(m.blobs) != 0 {
+		t.Fatalf("%d object(s) stay in the bucket without a record", len(m.blobs))
 	}
 }

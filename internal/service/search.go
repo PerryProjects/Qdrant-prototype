@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -152,6 +153,9 @@ func (s *Search) Search(ctx context.Context, query string, limit int) (SearchRes
 		if !ok {
 			continue // vector without a database row (deleted/orphaned): not shown
 		}
+		if img.Status != domain.StatusIndexed {
+			continue // e.g. a failed re-index left the old vector behind; only indexed images are found
+		}
 		var url string
 		if url, err = s.Blobs.PresignGet(ctx, img.S3Key, s.presignTTL); err != nil {
 			return SearchResult{}, domain.NewError(domain.KindUnavailable, "storage_unavailable", "could not create a download URL").
@@ -193,7 +197,13 @@ func (s *Search) cutoff(hits []qdrant.Hit) []qdrant.Hit {
 	if len(hits) == 0 {
 		return hits
 	}
-	floor := max(s.minScore, s.relativeScore*hits[0].Score)
+	floor := float32(math.Inf(-1)) // both cut-offs off: keep everything, negative scores included
+	if s.minScore > 0 {
+		floor = s.minScore
+	}
+	if best := hits[0].Score; s.relativeScore > 0 && best > 0 { // a fraction of a negative score lies above it
+		floor = max(floor, s.relativeScore*best)
+	}
 	for i, h := range hits {
 		if h.Score < floor {
 			return hits[:i]

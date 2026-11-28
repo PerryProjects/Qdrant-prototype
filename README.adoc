@@ -222,9 +222,11 @@ No state lives in the process: tokens, rate-limit counters, jobs and data are in
 * Every replica has its own DB pool (`postgres.max_open_conns`, default 25); replicas × pool must stay below
   `max_connections`.
 * Workers are competing consumers and jobs are idempotent. A worker that loses RabbitMQ exits and must be restarted.
-  On SIGTERM a batch that is already running finishes and is acknowledged. A down sidecar or Qdrant, or a changed
-  model, puts the job back with the retry delay without using up an attempt, so an outage never turns into `failed`
-  images; any other error counts as an attempt.
+  On SIGTERM a batch that is already running finishes and is acknowledged. A down sidecar, Qdrant, object store or
+  database, or a changed model, puts the job back with the retry delay without using up an attempt, so an outage
+  never turns into `failed` images; any other error counts as an attempt. A request the sidecar refuses as a whole
+  (e.g. its limits shrank) is retried image by image, so only an image it refuses on its own is recorded as bad.
+  When two jobs for one image meet in a batch, a forced re-index is not lost.
 * Uploads above 8 MiB spill to `os.TempDir()`; with a read-only root filesystem mount a writable `/tmp`.
 * The Compose Traefik config points at the single service name `api`. Scaling `api` there relies on Docker's DNS
   round robin and has not been tried.
@@ -313,6 +315,8 @@ sidecar (`scripts/eval/`, rerun it for another model or your own images):
 * Returning the nearest `limit` images for every query is what made a drill show up for "red sport car": precision was
   8%. `search.min_score` (cosine 0.07) together with `search.relative_score` (0.6 of the best hit) gives 96% precision
   at 91% recall, and 88% of queries for something not in the library (elephant, spaceship, piano, …) return nothing.
+* Only images with status `indexed` are returned, so a failed re-index does not leave an image findable through its old
+  vector.
 * Scores are cosine similarities, whose scale belongs to the model. The defaults are tuned for SigLIP 2 Base; for
   another model set both to `0` and measure first. The labelled set is small, so treat the exact numbers as a guide.
 * int8-quantized ONNX models (`*_int8.onnx`) run 2.3x faster but changed the embeddings too much (mean cosine to the
@@ -361,10 +365,13 @@ Run locally without Docker:
 
 * 100+ Go tests with `-race`, including integration tests against Postgres 19 (Alpine and Debian builds), RabbitMQ and
   MinIO, and a Qdrant Cloud cluster (1.20.2); golangci-lint (0 findings), clippy and vue-tsc.
-* A code review (a separate reviewer read the whole repository) found 15 points. The ones confirmed in the code are
-  fixed with a test each: SIGTERM cancelling running jobs, outages counted as failed attempts, internal errors shown to
-  users, every private address trusted for `X-Forwarded-For`, refresh sharing the login rate limit, and the sidecar
-  ignoring SIGTERM.
+* Two code reviews of the whole repository: a separate reviewer found 15 points, `/code-review` another 10. Every
+  point that was confirmed in the code is fixed, each with a test that failed before. Among them: SIGTERM cancelling
+  running jobs, outages counted as failed attempts (sidecar, Qdrant, object store, database), internal errors shown to
+  users, every private address trusted for `X-Forwarded-For`, refresh sharing the login rate limit, a refresh that
+  lost a race against a logout still getting an access token, failure texts that PostgreSQL rejected (cut inside a
+  character, NUL byte), objects left in the bucket after a failed upload, and failed images staying findable through
+  their old vector. All ten points of the second review were confirmed.
 * Atlas with the official community binary (v1.4.1, extracted from `arigaio/atlas:latest-community`): validate,
   apply, repeat apply, status, diff, and detection of an edited migration.
 * Two API replicas and several workers on one machine against the same backends: concurrent bootstrap, token

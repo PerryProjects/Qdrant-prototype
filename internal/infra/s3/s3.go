@@ -12,10 +12,15 @@ import (
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+
+	"github.com/perryprojects/qdrant-prototype/internal/infra/outage"
 )
 
 // ErrNotFound is returned when an object does not exist.
 var ErrNotFound = errors.New("s3: object not found")
+
+// ErrUnavailable marks a store that cannot take the request right now (unreachable, overloaded, 5xx).
+var ErrUnavailable = errors.New("s3: unavailable")
 
 // Credentials are static access keys.
 type Credentials struct {
@@ -93,10 +98,28 @@ func (s *Store) EnsureBucket(ctx context.Context) error {
 	return nil
 }
 
+// wrap adds ErrUnavailable to errors that mean the store cannot be reached or is overloaded right now
+// (network failures, HTTP 429 and 5xx), so callers can wait instead of treating the object as the problem.
+func wrap(format string, key string, err error) error {
+	status := minio.ToErrorResponse(err).StatusCode
+	if outage.Connectivity(err) || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError {
+		return fmt.Errorf(format+": %w: %w", key, ErrUnavailable, err)
+	}
+	return fmt.Errorf(format+": %w", key, err)
+}
+
 func (s *Store) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
 	_, err := s.internal.PutObject(ctx, s.bucket, key, r, size, minio.PutObjectOptions{ContentType: contentType})
 	if err != nil {
-		return fmt.Errorf("s3: put %q: %w", key, err)
+		return wrap("s3: put %q", key, err)
+	}
+	return nil
+}
+
+// Delete removes an object. A missing object is not an error.
+func (s *Store) Delete(ctx context.Context, key string) error {
+	if err := s.internal.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{}); err != nil {
+		return wrap("s3: delete %q", key, err)
 	}
 	return nil
 }
@@ -105,7 +128,7 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader, size int64, co
 func (s *Store) Get(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
 	obj, err := s.internal.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("s3: get %q: %w", key, err)
+		return nil, wrap("s3: get %q", key, err)
 	}
 	defer obj.Close()
 	data, err := io.ReadAll(io.LimitReader(obj, maxBytes+1))
@@ -113,7 +136,7 @@ func (s *Store) Get(ctx context.Context, key string, maxBytes int64) ([]byte, er
 		if minio.ToErrorResponse(err).StatusCode == http.StatusNotFound {
 			return nil, fmt.Errorf("%w: %s", ErrNotFound, key)
 		}
-		return nil, fmt.Errorf("s3: reading %q: %w", key, err)
+		return nil, wrap("s3: reading %q", key, err)
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, fmt.Errorf("s3: object %q exceeds %d bytes", key, maxBytes)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,8 +13,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -529,6 +532,55 @@ func TestQueryLogsNeverContainBoundValues(t *testing.T) {
 		leaked := strings.Contains(f.String, secretHash) || strings.Contains(f.String, "leak@example.com")
 		if f.Key == "sql" && leaked {
 			t.Fatalf("bound values leaked into the log: %s", f.String)
+		}
+	}
+}
+
+func TestOutagesAreRecognisedByTheirSQLState(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"server shutting down":     {&pgconn.PgError{Code: "57P01"}, true},
+		"cannot connect now":       {&pgconn.PgError{Code: "57P03"}, true},
+		"connection failure":       {&pgconn.PgError{Code: "08006"}, true},
+		"too many connections":     {&pgconn.PgError{Code: "53300"}, true},
+		"refused connection":       {&net.OpError{Op: "dial", Err: errors.New("connection refused")}, true},
+		"unique violation":         {&pgconn.PgError{Code: "23505"}, false},
+		"missing table":            {&pgconn.PgError{Code: "42P01"}, false},
+		"invalid text (bad bytes)": {&pgconn.PgError{Code: "22021"}, false},
+		"an ordinary error":        {errors.New("boom"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := postgres.Unavailable(tc.err); got != tc.want {
+				t.Fatalf("Unavailable(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMarkFailedStoresAnyMessage(t *testing.T) {
+	t.Parallel()
+	st, _, ctx := setup(t)
+	repo := st.Images()
+	n := 0
+	for name, msg := range map[string]string{
+		// 1000 bytes would end in the middle of a two-byte character
+		"long text that is cut inside a character":  strings.Repeat("a", 999) + "é" + strings.Repeat("é", 50),
+		"NUL byte (PostgreSQL text cannot hold it)": "before\x00after",
+		"invalid UTF-8": "caf\xe9 broken",
+		"plain":         "boom",
+	} {
+		n++
+		im := insertImage(t, repo, fmt.Sprintf("images/failed-%d", n))
+		if err := repo.MarkFailed(ctx, im.ID, msg); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, err := repo.Get(ctx, im.ID)
+		if err != nil || got.Status != domain.StatusFailed || !utf8.ValidString(got.Error) || len(got.Error) > 1000 {
+			t.Fatalf("%s: stored %q (%d bytes), %v", name, got.Error[:min(len(got.Error), 40)], len(got.Error), err)
 		}
 	}
 }

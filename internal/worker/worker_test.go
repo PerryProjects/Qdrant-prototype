@@ -12,6 +12,7 @@ import (
 
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/rabbitmq"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/s3"
@@ -24,13 +25,15 @@ type env struct {
 	mu   sync.Mutex
 	rows map[uuid.UUID]domain.Image
 
-	blobErr   map[string]error // by s3 key
-	blobData  map[string]string
-	embedErr  error
-	embedBad  map[string]bool // blob content -> invalid_input
-	embedMod  string
-	upsertErr error
-	getErr    error
+	blobErr  map[string]error // by s3 key
+	blobData map[string]string
+	embedErr error
+	embedBad map[string]bool // blob content -> invalid_input
+	embedMod string
+	// embedMaxItems: a call with more images fails as a request-level error (like the sidecar's INVALID_ARGUMENT)
+	embedMaxItems int
+	upsertErr     error
+	getErr        error
 
 	getManyCalls     int
 	markIndexedCalls int
@@ -109,6 +112,14 @@ func (e *env) EmbedImages(_ context.Context, imgs [][]byte) (embedding.Batch, er
 	e.embedCalls = append(e.embedCalls, len(imgs))
 	if e.embedErr != nil {
 		return embedding.Batch{}, e.embedErr
+	}
+	if e.embedMaxItems > 0 && len(imgs) > e.embedMaxItems {
+		return embedding.Batch{}, fmt.Errorf(
+			"%w: too many items: %d > %d",
+			embedding.ErrInvalidInput,
+			len(imgs),
+			e.embedMaxItems,
+		)
 	}
 	b := embedding.Batch{Model: e.embedMod, Dim: 2}
 	for _, im := range imgs {
@@ -416,5 +427,71 @@ func TestStoredFailureTextDoesNotLeakInternals(t *testing.T) {
 			!strings.Contains(msg, "3 attempts") {
 			t.Fatalf("the stored text is shown to users and must stay generic, got %q", msg)
 		}
+	}
+}
+
+func TestAForcedDuplicateInTheSameBatchIsNotLost(t *testing.T) {
+	t.Parallel()
+	e := newEnv()
+	a := e.add("a")
+	id := ids(a)[0]
+	row := e.rows[id]
+	row.Status, row.Model = domain.StatusIndexed, "m1" // already indexed with the current model
+	e.rows[id] = row
+	forced := a
+	forced.Job.Force = true
+	out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{a, forced})
+	if out[0] != rabbitmq.Done || out[1] != rabbitmq.Done {
+		t.Fatalf("outcomes %v, want Done for both", out)
+	}
+	if len(e.upsertCalls) != 1 {
+		t.Fatalf("the forced re-index must run once, got %d upserts", len(e.upsertCalls))
+	}
+}
+
+func TestARequestLevelRejectionDoesNotFailEveryImage(t *testing.T) {
+	t.Parallel()
+	e := newEnv()
+	e.embedMaxItems = 1 // the sidecar now accepts one image per call; the worker still sends batches
+	items := []rabbitmq.Item{e.add("a"), e.add("bb"), e.add("ccc")}
+	out := e.indexer().HandleBatch(context.Background(), items)
+	for i, o := range out {
+		if o != rabbitmq.Done {
+			t.Fatalf("image %d: outcome %v, want Done (the images are fine)", i, o)
+		}
+	}
+	if len(e.failed) != 0 || len(e.indexed) != 3 {
+		t.Fatalf("failed %d indexed %d, want 0 and 3", len(e.failed), len(e.indexed))
+	}
+}
+
+func TestStorageAndDatabaseOutagesDeferWithoutUsingAnAttempt(t *testing.T) {
+	t.Parallel()
+	last := func(e *env) rabbitmq.Item {
+		it := e.add("a")
+		it.Attempt = 3 // the last attempt: an ordinary failure would now end in "failed"
+		return it
+	}
+	for name, setup := range map[string]func(e *env, it rabbitmq.Item){
+		"database down while loading": func(e *env, _ rabbitmq.Item) {
+			e.getErr = fmt.Errorf("postgres: get images: %w", postgres.ErrUnavailable)
+		},
+		"object store down": func(e *env, it rabbitmq.Item) {
+			e.blobErr[e.rows[ids(it)[0]].S3Key] = fmt.Errorf("s3: get: %w", s3.ErrUnavailable)
+		},
+		"database down while marking": func(e *env, _ rabbitmq.Item) {
+			e.markErr = fmt.Errorf("postgres: mark indexed: %w", postgres.ErrUnavailable)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv()
+			it := last(e)
+			setup(e, it)
+			out := e.indexer().HandleBatch(context.Background(), []rabbitmq.Item{it})
+			if out[0] != rabbitmq.Defer || len(e.failed) != 0 {
+				t.Fatalf("outcome %v, failed %d: an outage must defer the job", out[0], len(e.failed))
+			}
+		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/embedding"
+	"github.com/perryprojects/qdrant-prototype/internal/infra/postgres"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/qdrant"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/rabbitmq"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/s3"
@@ -94,6 +95,7 @@ var errModelChanged = errors.New("sidecar model changed")
 // retried without using up attempts: the job is fine, so it must not end up as "failed".
 func isOutage(err error) bool {
 	return errors.Is(err, embedding.ErrUnavailable) || errors.Is(err, qdrant.ErrUnavailable) ||
+		errors.Is(err, s3.ErrUnavailable) || errors.Is(err, postgres.ErrUnavailable) ||
 		errors.Is(err, errModelChanged)
 }
 
@@ -141,19 +143,22 @@ func (ix *Indexer) HandleBatch(ctx context.Context, items []rabbitmq.Item) []rab
 	return out
 }
 
-// parseIDs validates the job IDs; a job that appears twice in one batch is processed once.
+// parseIDs validates the job IDs; a job that appears twice in one batch is processed once. The first
+// occurrence does the work and takes over a Force flag of any later one (an upload job and an admin
+// "reindex all" job can meet in one batch), otherwise the forced re-index would be acknowledged unseen.
 func parseIDs(slots []*slot) []uuid.UUID {
-	seen := map[uuid.UUID]bool{}
+	first := map[uuid.UUID]*slot{}
 	var ids []uuid.UUID
 	for _, s := range slots {
 		id, err := uuid.Parse(s.item.Job.ImageID)
 		switch {
 		case err != nil:
 			s.fail(permanentError{fmt.Errorf("invalid image id %q", s.item.Job.ImageID)})
-		case seen[id]:
-			s.done = true // the first occurrence does the work
+		case first[id] != nil:
+			first[id].item.Job.Force = first[id].item.Job.Force || s.item.Job.Force
+			s.done = true
 		default:
-			seen[id] = true
+			first[id] = s
 			s.id = id
 			ids = append(ids, id)
 		}
@@ -225,6 +230,21 @@ func (ix *Indexer) embed(ctx context.Context, slots []*slot) {
 		return
 	}
 	batch, err := ix.Embedder.EmbedImages(ctx, images)
+	if errors.Is(err, embedding.ErrInvalidInput) && len(work) > 1 {
+		// The request as a whole was refused (the sidecar's limits changed, or the request grew too big). That
+		// says nothing about the images: send them one by one, so only an image the sidecar refuses on its own
+		// is recorded as bad.
+		for _, s := range work {
+			one, oneErr := ix.Embedder.EmbedImages(ctx, [][]byte{s.data})
+			ix.applyEmbeddings([]*slot{s}, one, oneErr)
+		}
+		return
+	}
+	ix.applyEmbeddings(work, batch, err)
+}
+
+// applyEmbeddings records the sidecar's answer for the slots in work (in order).
+func (ix *Indexer) applyEmbeddings(work []*slot, batch embedding.Batch, err error) {
 	if err != nil {
 		for _, s := range work { // whole call failed: transient (or permanent if the sidecar says so)
 			s.fail(err)

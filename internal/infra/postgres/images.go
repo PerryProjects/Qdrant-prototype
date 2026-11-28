@@ -8,6 +8,7 @@ import (
 	"iter"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gen/field"
@@ -80,7 +81,7 @@ func (r *ImageRepo) GetMany(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID
 	}
 	ms, err := r.q.Image.WithContext(ctx).Where(r.q.Image.ID.In(valuers(ids)...)).Find()
 	if err != nil {
-		return nil, fmt.Errorf("postgres: get images: %w", err)
+		return nil, wrap("get images", err)
 	}
 	for _, m := range ms {
 		out[m.ID] = imageToDomain(m)
@@ -97,19 +98,33 @@ func (r *ImageRepo) MarkIndexed(ctx context.Context, ids []uuid.UUID, model stri
 		"status": string(domain.StatusIndexed), "model": model, "error": "", "indexed_at": gorm.Expr("now()"),
 	})
 	if err != nil {
-		return fmt.Errorf("postgres: mark indexed: %w", err)
+		return wrap("mark indexed", err)
 	}
 	return nil
 }
 
-func (r *ImageRepo) MarkFailed(ctx context.Context, id uuid.UUID, msg string) error {
+// failureText makes a message storable in a text column: PostgreSQL rejects NUL bytes and invalid UTF-8,
+// and a cut in the middle of a multi-byte character would produce invalid UTF-8, which would make the whole
+// status update fail and leave the image pending for good.
+func failureText(msg string) string {
+	msg = strings.ToValidUTF8(strings.ReplaceAll(msg, "\x00", ""), "\uFFFD")
 	if len(msg) > maxErrorLen {
-		msg = msg[:1000]
+		cut := maxErrorLen
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut]
 	}
+	return msg
+}
+
+// MarkFailed records that indexing the image failed, with a message shown to users.
+func (r *ImageRepo) MarkFailed(ctx context.Context, id uuid.UUID, msg string) error {
+	msg = failureText(msg)
 	_, err := r.q.Image.WithContext(ctx).Where(r.q.Image.ID.Eq(id)).
 		Updates(map[string]any{"status": string(domain.StatusFailed), "error": msg})
 	if err != nil {
-		return fmt.Errorf("postgres: mark failed: %w", err)
+		return wrap("mark failed", err)
 	}
 	return nil
 }
