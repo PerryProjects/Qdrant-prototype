@@ -102,6 +102,18 @@ func newImage(key string) domain.Image {
 	return domain.Image{ID: uuid.New(), S3Key: key, Filename: key + ".jpg", ContentType: "image/jpeg", SizeBytes: 10}
 }
 
+// newUser creates a user with the given role and returns its ID.
+func newUser(t *testing.T, st *postgres.Store, role domain.Role) uuid.UUID {
+	t.Helper()
+	u, err := st.Users().Create(context.Background(), domain.User{
+		ID: uuid.New(), Email: uuid.NewString() + "@example.com", PasswordHash: "h", Role: role,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.ID
+}
+
 func insertImage(t *testing.T, repo *postgres.ImageRepo, key string) domain.Image {
 	t.Helper()
 	im := newImage(key)
@@ -216,9 +228,20 @@ func TestListKeysetPaginationHandlesTimestampTies(t *testing.T) {
 	t.Parallel()
 	st, raw, ctx := setup(t)
 	repo := st.Images()
+	owner, other := newUser(t, st, domain.RoleUser), newUser(t, st, domain.RoleUser)
 	const n = 7
 	for i := range n {
-		if err := repo.Insert(ctx, newImage(fmt.Sprintf("k/%d", i))); err != nil {
+		im := newImage(fmt.Sprintf("k/%d", i))
+		im.OwnerID = &owner
+		if err := repo.Insert(ctx, im); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Images of another user and without an owner never show up in the owner's list.
+	foreign, unowned := newImage("k/foreign"), newImage("k/unowned")
+	foreign.OwnerID = &other
+	for _, im := range []domain.Image{foreign, unowned} {
+		if err := repo.Insert(ctx, im); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -228,7 +251,7 @@ func TestListKeysetPaginationHandlesTimestampTies(t *testing.T) {
 	).Error; err != nil {
 		t.Fatal(err)
 	}
-	order, pages := listAll(t, repo, 3)
+	order, pages := listAll(t, repo, owner, 3)
 	if len(order) != n || pages != 3 {
 		t.Fatalf("saw %d of %d images in %d pages", len(order), n, pages)
 	}
@@ -237,20 +260,20 @@ func TestListKeysetPaginationHandlesTimestampTies(t *testing.T) {
 			t.Fatalf("not newest first at %d: %v", i, order)
 		}
 	}
-	if _, _, err := repo.List(ctx, 3, "not-a-cursor"); !errors.Is(err, domain.ErrInvalid) {
+	if _, _, err := repo.List(ctx, owner, 3, "not-a-cursor"); !errors.Is(err, domain.ErrInvalid) {
 		t.Fatalf("garbage cursor must be an invalid-input error, got %v", err)
 	}
 }
 
 // listAll pages through all images and returns their creation times in the order received. It fails the
 // test when an image is returned twice.
-func listAll(t *testing.T, repo *postgres.ImageRepo, pageSize int) ([]time.Time, int) {
+func listAll(t *testing.T, repo *postgres.ImageRepo, owner uuid.UUID, pageSize int) ([]time.Time, int) {
 	t.Helper()
 	seen := map[uuid.UUID]bool{}
 	var order []time.Time
 	cursor, pages := "", 0
 	for {
-		items, next, err := repo.List(context.Background(), pageSize, cursor)
+		items, next, err := repo.List(context.Background(), owner, pageSize, cursor)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -619,5 +642,21 @@ func TestClaimStuckTakesPendingImagesOnceUntilReleased(t *testing.T) {
 	}
 	if ids := claim(now.Add(time.Hour)); len(ids) != 1 || ids[0] != a.ID {
 		t.Fatalf("after release = %v; want %v", ids, a.ID)
+	}
+}
+
+func TestFirstAdminIsTheOldestAdministrator(t *testing.T) {
+	t.Parallel()
+	st, raw, ctx := setup(t)
+	if _, err := st.Users().FirstAdmin(ctx); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("no admin yet: %v", err)
+	}
+	newUser(t, st, domain.RoleUser)
+	second, first := newUser(t, st, domain.RoleAdmin), newUser(t, st, domain.RoleAdmin)
+	if err := raw.Exec("UPDATE users SET created_at = now() - interval '1 day' WHERE id = ?", first).Error; err != nil {
+		t.Fatal(err)
+	}
+	if u, err := st.Users().FirstAdmin(ctx); err != nil || u.ID != first || u.ID == second {
+		t.Fatalf("first admin = %+v, %v; want %v", u, err, first)
 	}
 }

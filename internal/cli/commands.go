@@ -196,6 +196,11 @@ func (c *cli) importCmd() *cobra.Command {
 			}
 			defer ct.Close()
 
+			// Imported images belong to the first administrator: every user finds only their own images.
+			admin, err := ct.Store.Users().FirstAdmin(ctx)
+			if err != nil {
+				return fmt.Errorf("imported images belong to the first administrator, but there is none: %w", err)
+			}
 			repo := ct.Store.Images()
 			var seen, registered, enqueued, skipped int
 			err = ct.Blobs.List(ctx, prefix, func(o s3.Object) error {
@@ -206,7 +211,8 @@ func (c *cli) importCmd() *cobra.Command {
 					return nil
 				}
 				img, upErr := repo.UpsertByKey(ctx, domain.Image{
-					ID: uuid.New(), S3Key: o.Key, Filename: path.Base(o.Key), ContentType: ctype, SizeBytes: o.Size,
+					ID: uuid.New(), OwnerID: &admin.ID, S3Key: o.Key, Filename: path.Base(o.Key), ContentType: ctype,
+					SizeBytes: o.Size,
 				})
 				if upErr != nil {
 					return upErr

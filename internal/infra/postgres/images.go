@@ -160,12 +160,18 @@ func decodeCursor(s string) (cursor, error) {
 	return cursor{createdAt: t, id: u}, nil
 }
 
-// List returns images newest first. after is the opaque cursor from a previous call ("" for the first
+// List returns the images of owner newest first. after is the opaque cursor from a previous call ("" for the first
 // page); next is empty on the last page.
-func (r *ImageRepo) List(ctx context.Context, limit int, after string) ([]domain.Image, string, error) {
+func (r *ImageRepo) List(
+	ctx context.Context,
+	owner uuid.UUID,
+	limit int,
+	after string,
+) ([]domain.Image, string, error) {
 	limit = min(max(limit, 1), maxPageSize)
 	i := r.q.Image
 	q := i.WithContext(ctx).
+		Where(i.OwnerID.Eq(owner)).
 		Order(i.CreatedAt.Desc(), i.ID.Desc()).
 		Limit(limit + 1)
 		// one extra row tells whether there is a next page

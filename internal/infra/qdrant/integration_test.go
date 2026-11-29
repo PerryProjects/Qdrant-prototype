@@ -47,16 +47,16 @@ func TestAgainstRealQdrant(t *testing.T) {
 
 	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()}
 	points := []domain.VectorPoint{
-		{ID: ids[0], Vector: []float32{1, 0, 0}, Model: "m1"},
-		{ID: ids[1], Vector: []float32{0.9, 0.1, 0}, Model: "m1"},
-		{ID: ids[2], Vector: []float32{0, 1, 0}, Model: "m1"},
-		{ID: ids[3], Vector: []float32{1, 0, 0}, Model: "old-model"},
+		{ID: ids[0], Vector: []float32{1, 0, 0}, Model: "m1", Owner: "u1"},
+		{ID: ids[1], Vector: []float32{0.9, 0.1, 0}, Model: "m1", Owner: "u1"},
+		{ID: ids[2], Vector: []float32{0, 1, 0}, Model: "m1", Owner: "u1"},
+		{ID: ids[3], Vector: []float32{1, 0, 0}, Model: "old-model", Owner: "u1"},
 	}
 	if err := c.UpsertBatch(ctx, points); err != nil {
 		t.Fatal(err)
 	}
 
-	hits, err := c.Search(ctx, []float32{1, 0, 0}, 10, "m1")
+	hits, err := c.Search(ctx, []float32{1, 0, 0}, 10, scope())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestAgainstRealQdrant(t *testing.T) {
 	// Upserting the same ID overwrites instead of adding a point.
 	if err = c.UpsertBatch(
 		ctx,
-		[]domain.VectorPoint{{ID: ids[0], Vector: []float32{0, 0, 1}, Model: "m1"}},
+		[]domain.VectorPoint{{ID: ids[0], Vector: []float32{0, 0, 1}, Model: "m1", Owner: "u1"}},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestAgainstRealQdrant(t *testing.T) {
 
 	// A wrong key is an error, not an empty result.
 	bad := qdrant.New(config.Qdrant{URL: url, Collection: name, APIKey: "wrong-key"})
-	if _, err = bad.Search(ctx, []float32{1, 0, 0}, 1, "m1"); err == nil {
+	if _, err = bad.Search(ctx, []float32{1, 0, 0}, 1, scope()); err == nil {
 		t.Fatal("a wrong API key must fail")
 	}
 }

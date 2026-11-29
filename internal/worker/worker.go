@@ -84,7 +84,7 @@ type slot struct {
 	vec  []float32
 	err  error
 	done bool // finished without error (indexed, skipped or duplicate)
-	// public is the reason shown to users when the job fails for good. The API shows it to every signed-in user,
+	// public is the reason shown to the owner when the job fails for good. It is stored in the image's row,
 	// so it must not contain internal detail such as hosts or keys; the full error goes to the log.
 	public string
 }
@@ -263,7 +263,10 @@ func (ix *Indexer) store(ctx context.Context, slots []*slot) {
 		if s.active() {
 			work = append(work, s)
 			ids = append(ids, s.id)
-			points = append(points, domain.VectorPoint{ID: s.id.String(), Vector: s.vec, Model: ix.model})
+			points = append(
+				points,
+				domain.VectorPoint{ID: s.id.String(), Vector: s.vec, Model: ix.model, Owner: owner(s.img)},
+			)
 		}
 	}
 	if len(work) == 0 {
@@ -285,6 +288,14 @@ func (ix *Indexer) store(ctx context.Context, slots []*slot) {
 	for _, s := range work {
 		s.done = true
 	}
+}
+
+// owner is the owner field of an image's vector; an image without an owner gets none, so no search finds it.
+func owner(img domain.Image) string {
+	if img.OwnerID == nil {
+		return ""
+	}
+	return img.OwnerID.String()
 }
 
 func (ix *Indexer) outcome(ctx context.Context, s *slot) domain.JobOutcome {

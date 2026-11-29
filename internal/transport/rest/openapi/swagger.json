@@ -257,7 +257,7 @@
                 "tags": [
                     "images"
                 ],
-                "summary": "List images, newest first",
+                "summary": "List your images, newest first",
                 "operationId": "listImages",
                 "parameters": [
                     {
@@ -423,7 +423,7 @@
                 "tags": [
                     "search"
                 ],
-                "summary": "Find the images that look most like one image",
+                "summary": "Find your images that look most like one of them",
                 "operationId": "similarImages",
                 "parameters": [
                     {
@@ -511,7 +511,7 @@
                 "tags": [
                     "search"
                 ],
-                "summary": "Find images that match a text (German or English), optionally refined by feedback",
+                "summary": "Find your images that match a text (German or English), optionally refined by feedback",
                 "operationId": "search",
                 "parameters": [
                     {

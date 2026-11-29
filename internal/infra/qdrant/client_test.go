@@ -53,6 +53,9 @@ func TestEnsureCollectionRejectsDimensionMismatch(t *testing.T) {
 	}
 }
 
+// scope is the model and owner the test points are stored under.
+func scope() domain.VectorScope { return domain.VectorScope{Model: "m1", Owner: "u1"} }
+
 func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 	t.Parallel()
 	f := qdranttest.New()
@@ -71,33 +74,43 @@ func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 	must(
 		c.UpsertBatch(
 			ctx,
-			[]domain.VectorPoint{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{1, 0, 0}, Model: "m1"}},
-		),
-	)
-	must(
-		c.UpsertBatch(
-			ctx,
 			[]domain.VectorPoint{
-				{ID: "00000000-0000-0000-0000-000000000002", Vector: []float32{0.9, 0.1, 0}, Model: "m1"},
+				{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{1, 0, 0}, Model: "m1", Owner: "u1"},
 			},
 		),
 	)
 	must(
 		c.UpsertBatch(
 			ctx,
-			[]domain.VectorPoint{{ID: "00000000-0000-0000-0000-000000000003", Vector: []float32{0, 1, 0}, Model: "m1"}},
+			[]domain.VectorPoint{
+				{ID: "00000000-0000-0000-0000-000000000002", Vector: []float32{0.9, 0.1, 0}, Model: "m1", Owner: "u1"},
+			},
 		),
 	)
 	must(
 		c.UpsertBatch(
 			ctx,
 			[]domain.VectorPoint{
-				{ID: "00000000-0000-0000-0000-000000000004", Vector: []float32{1, 0, 0}, Model: "old-model"},
+				{ID: "00000000-0000-0000-0000-000000000003", Vector: []float32{0, 1, 0}, Model: "m1", Owner: "u1"},
+			},
+		),
+	)
+	must(
+		c.UpsertBatch(
+			ctx,
+			[]domain.VectorPoint{
+				{
+					ID:     "00000000-0000-0000-0000-000000000004",
+					Vector: []float32{1, 0, 0},
+					Model:  "old-model",
+					Owner:  "u1",
+				},
+				{ID: "00000000-0000-0000-0000-000000000005", Vector: []float32{1, 0, 0}, Model: "m1", Owner: "u2"},
 			},
 		),
 	)
 
-	hits, err := c.Search(ctx, []float32{1, 0, 0}, 2, "m1")
+	hits, err := c.Search(ctx, []float32{1, 0, 0}, 2, scope())
 	must(err)
 	if len(hits) != 2 || hits[0].ID != "00000000-0000-0000-0000-000000000001" ||
 		hits[1].ID != "00000000-0000-0000-0000-000000000002" {
@@ -107,22 +120,27 @@ func TestUpsertAndSearchRankingAndModelFilter(t *testing.T) {
 		t.Fatalf("scores must be descending: %+v", hits)
 	}
 	// Vectors of another model must never show up.
-	all, err := c.Search(ctx, []float32{1, 0, 0}, 10, "m1")
+	all, err := c.Search(ctx, []float32{1, 0, 0}, 10, scope())
 	must(err)
 	for _, h := range all {
 		if h.ID == "00000000-0000-0000-0000-000000000004" {
 			t.Fatal("leaked a vector of another model")
+		}
+		if h.ID == "00000000-0000-0000-0000-000000000005" {
+			t.Fatal("leaked a vector of another owner")
 		}
 	}
 	// Upsert is idempotent per image ID.
 	must(
 		c.UpsertBatch(
 			ctx,
-			[]domain.VectorPoint{{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{0, 0, 1}, Model: "m1"}},
+			[]domain.VectorPoint{
+				{ID: "00000000-0000-0000-0000-000000000001", Vector: []float32{0, 0, 1}, Model: "m1", Owner: "u1"},
+			},
 		),
 	)
-	if n := f.Points("imgs"); n != 4 {
-		t.Fatalf("points = %d, want 4 (overwrite, not insert)", n)
+	if n := f.Points("imgs"); n != 5 {
+		t.Fatalf("points = %d, want 5 (overwrite, not insert)", n)
 	}
 }
 
@@ -135,7 +153,7 @@ func TestErrorsAreSurfaced(t *testing.T) {
 		context.Background(),
 		[]float32{1},
 		1,
-		"m",
+		scope(),
 	); err == nil ||
 		!strings.Contains(err.Error(), "404") {
 		t.Fatalf("want HTTP 404 error, got %v", err)
@@ -206,14 +224,14 @@ func TestOutagesAreRecognisable(t *testing.T) {
 	defer down.Close()
 	ctx := context.Background()
 	if _, err := qdrant.New(config.Qdrant{URL: down.URL, Collection: "c"}).
-		Search(ctx, []float32{1}, 1, "m"); !errors.Is(
+		Search(ctx, []float32{1}, 1, scope()); !errors.Is(
 		err,
 		qdrant.ErrUnavailable,
 	) {
 		t.Fatalf("HTTP 503 must read as unavailable, got %v", err)
 	}
 	if _, err := qdrant.New(config.Qdrant{URL: "http://127.0.0.1:1", Collection: "c"}).
-		Search(ctx, []float32{1}, 1, "m"); !errors.Is(
+		Search(ctx, []float32{1}, 1, scope()); !errors.Is(
 		err,
 		qdrant.ErrUnavailable,
 	) {
@@ -222,7 +240,7 @@ func TestOutagesAreRecognisable(t *testing.T) {
 	f := qdranttest.New()
 	defer f.Close()
 	if _, err := qdrant.New(config.Qdrant{URL: f.URL, Collection: "missing"}).
-		Search(ctx, []float32{1}, 1, "m"); errors.Is(
+		Search(ctx, []float32{1}, 1, scope()); errors.Is(
 		err,
 		qdrant.ErrUnavailable,
 	) {

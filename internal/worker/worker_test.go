@@ -50,10 +50,14 @@ func newEnv() *env {
 		embedBad: map[string]bool{}, embedMod: "m1", indexed: map[uuid.UUID]string{}, failed: map[uuid.UUID]string{}}
 }
 
+// ownerID owns every image of the tests.
+const ownerID = "00000000-0000-0000-0000-0000000000aa"
+
 func (e *env) add(content string) domain.QueuedJob {
 	id := uuid.New()
 	key := "images/" + id.String()
-	e.rows[id] = domain.Image{ID: id, S3Key: key, Status: domain.StatusPending}
+	owner := uuid.MustParse(ownerID)
+	e.rows[id] = domain.Image{ID: id, OwnerID: &owner, S3Key: key, Status: domain.StatusPending}
 	e.blobData[key] = content
 	return domain.QueuedJob{Job: domain.IndexJob{ImageID: id.String()}, Attempt: 1}
 }
@@ -178,7 +182,7 @@ func TestBatchUsesOneQueryOneRPCAndOneUpsert(t *testing.T) {
 	}
 	// Each point must carry its own image's vector (order mix-ups would silently corrupt the index).
 	for i, p := range e.upsertCalls[0] {
-		if p.ID != items[i].Job.ImageID || p.Model != "m1" || p.Vector[0] != float32(i+1) {
+		if p.ID != items[i].Job.ImageID || p.Model != "m1" || p.Owner != ownerID || p.Vector[0] != float32(i+1) {
 			t.Fatalf("point %d = %+v", i, p)
 		}
 	}

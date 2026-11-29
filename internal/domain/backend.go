@@ -53,6 +53,13 @@ type VectorPoint struct {
 	ID     string
 	Vector []float32
 	Model  string
+	Owner  string // user ID of the image's owner; searches of other users never see the point
+}
+
+// VectorScope restricts a vector search to the vectors of one embedding model and one owner (both required).
+type VectorScope struct {
+	Model string
+	Owner string
 }
 
 // IndexJob asks the worker to (re-)index one image.

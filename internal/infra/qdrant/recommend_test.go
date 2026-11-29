@@ -28,10 +28,10 @@ func checkRecommendAndVectors(t *testing.T, c *qdrant.Client) {
 	}
 	a, b, far, old := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	err := c.UpsertBatch(ctx, []domain.VectorPoint{
-		{ID: a, Vector: []float32{1, 0, 0}, Model: "m1"},
-		{ID: b, Vector: []float32{0.9, 0.1, 0}, Model: "m1"},
-		{ID: far, Vector: []float32{0, 1, 0}, Model: "m1"},
-		{ID: old, Vector: []float32{1, 0, 0}, Model: "old-model"},
+		{ID: a, Vector: []float32{1, 0, 0}, Model: "m1", Owner: "u1"},
+		{ID: b, Vector: []float32{0.9, 0.1, 0}, Model: "m1", Owner: "u1"},
+		{ID: far, Vector: []float32{0, 1, 0}, Model: "m1", Owner: "u1"},
+		{ID: old, Vector: []float32{1, 0, 0}, Model: "old-model", Owner: "u1"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func checkRecommendAndVectors(t *testing.T, c *qdrant.Client) {
 	}
 
 	// Recommend: the nearest points without the example and without the other model's point.
-	hits, err := c.Recommend(ctx, []string{a}, 10, "m1")
+	hits, err := c.Recommend(ctx, []string{a}, 10, scope())
 	if err != nil || len(hits) != 2 || hits[0].ID != b || hits[1].ID != far {
 		t.Fatalf("%+v %v", hits, err)
 	}
@@ -56,7 +56,7 @@ func checkRecommendAndVectors(t *testing.T, c *qdrant.Client) {
 		t.Fatalf("scores must be descending: %+v", hits)
 	}
 	// Two examples: both are left out.
-	hits, err = c.Recommend(ctx, []string{a, far}, 10, "m1")
+	hits, err = c.Recommend(ctx, []string{a, far}, 10, scope())
 	if err != nil || len(hits) != 1 || hits[0].ID != b {
 		t.Fatalf("%+v %v", hits, err)
 	}

@@ -36,7 +36,7 @@ type mem struct {
 
 	hits        []domain.VectorHit
 	lastLimit   int
-	lastModel   string
+	lastScope   domain.VectorScope
 	lastQuery   []float32
 	recommended []string
 	stored      map[string][]float32
@@ -58,6 +58,18 @@ type job struct {
 	force bool
 }
 
+// me is the signed-in user of the tests. Rows the tests add without an owner belong to me (see own).
+func me() uuid.UUID { return uuid.MustParse("00000000-0000-0000-0000-0000000000aa") }
+
+// own fills in me as the owner of a row that has none.
+func own(im domain.Image) domain.Image {
+	if im.OwnerID == nil {
+		id := me()
+		im.OwnerID = &id
+	}
+	return im
+}
+
 func newMem() *mem { return &mem{rows: map[uuid.UUID]domain.Image{}, blobs: map[string][]byte{}} }
 
 func (m *mem) Insert(_ context.Context, im domain.Image) error {
@@ -72,7 +84,7 @@ func (m *mem) Insert(_ context.Context, im domain.Image) error {
 }
 func (m *mem) Get(_ context.Context, id uuid.UUID) (domain.Image, error) {
 	if im, ok := m.rows[id]; ok {
-		return im, nil
+		return own(im), nil
 	}
 	return domain.Image{}, domain.NewError(domain.KindNotFound, "not_found", "image not found")
 }
@@ -80,15 +92,17 @@ func (m *mem) GetMany(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]domain.
 	out := map[uuid.UUID]domain.Image{}
 	for _, id := range ids {
 		if im, ok := m.rows[id]; ok {
-			out[id] = im
+			out[id] = own(im)
 		}
 	}
 	return out, nil
 }
-func (m *mem) List(context.Context, int, string) ([]domain.Image, string, error) {
+func (m *mem) List(_ context.Context, owner uuid.UUID, _ int, _ string) ([]domain.Image, string, error) {
 	var out []domain.Image
 	for _, im := range m.rows {
-		out = append(out, im)
+		if im = own(im); *im.OwnerID == owner {
+			out = append(out, im)
+		}
 	}
 	return out, "next-cursor", nil
 }
@@ -171,12 +185,22 @@ func (m *mem) EmbedText(_ context.Context, text string) (domain.Embedding, error
 	}
 	return domain.Embedding{Model: model, Vector: []float32{1, 0}}, nil
 }
-func (m *mem) Search(_ context.Context, vector []float32, limit int, model string) ([]domain.VectorHit, error) {
-	m.lastLimit, m.lastModel, m.lastQuery = limit, model, vector
+func (m *mem) Search(
+	_ context.Context,
+	vector []float32,
+	limit int,
+	scope domain.VectorScope,
+) ([]domain.VectorHit, error) {
+	m.lastLimit, m.lastScope, m.lastQuery = limit, scope, vector
 	return m.hits, nil
 }
-func (m *mem) Recommend(_ context.Context, positive []string, limit int, model string) ([]domain.VectorHit, error) {
-	m.lastLimit, m.lastModel, m.recommended = limit, model, positive
+func (m *mem) Recommend(
+	_ context.Context,
+	positive []string,
+	limit int,
+	scope domain.VectorScope,
+) ([]domain.VectorHit, error) {
+	m.lastLimit, m.lastScope, m.recommended = limit, scope, positive
 	return m.hits, nil
 }
 func (m *mem) Vectors(_ context.Context, ids []string) (map[string][]float32, error) {
@@ -204,7 +228,7 @@ func upload(t *testing.T, s *service.Images, data []byte) (service.UploadResult,
 	return s.Upload(
 		context.Background(),
 		service.UploadInput{
-			OwnerID:  uuid.New(),
+			OwnerID:  me(),
 			Filename: "cat.png",
 			Size:     int64(len(data)),
 			Content:  bytes.NewReader(data),
@@ -280,15 +304,15 @@ func TestListAndGetAddPresignedURLs(t *testing.T) {
 	m := newMem()
 	res, _ := upload(t, imageService(m, 25<<20), pngBytes())
 	s := imageService(m, 25<<20)
-	v, err := s.Get(context.Background(), res.ID)
+	v, err := s.Get(context.Background(), me(), res.ID)
 	if err != nil || v.URL == "" || v.ID != res.ID {
 		t.Fatalf("%+v %v", v, err)
 	}
-	items, next, err := s.List(context.Background(), 10, "")
+	items, next, err := s.List(context.Background(), me(), 10, "")
 	if err != nil || len(items) != 1 || items[0].URL == "" || next != "next-cursor" {
 		t.Fatalf("%+v %q %v", items, next, err)
 	}
-	if _, err = s.Get(context.Background(), uuid.New()); !errors.Is(err, domain.ErrNotFound) {
+	if _, err = s.Get(context.Background(), me(), uuid.New()); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("unknown id: %v", err)
 	}
 }
@@ -312,7 +336,7 @@ func TestSearchKeepsRankingSkipsOrphans(t *testing.T) {
 	m.rows[b] = domain.Image{ID: b, S3Key: "images/b", Filename: "b.jpg", Status: domain.StatusIndexed}
 	m.hits = []domain.VectorHit{hit(b, 0.9), hit(orphan, 0.8), hit(a, 0.5)}
 
-	res, err := searchService(m, config.Search{}).Search(context.Background(), "  hund am strand ", 5)
+	res, err := searchService(m, config.Search{}).Search(context.Background(), me(), "  hund am strand ", 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,8 +347,8 @@ func TestSearchKeepsRankingSkipsOrphans(t *testing.T) {
 	if res.Hits[0].Score != 0.9 || res.Hits[0].URL == "" {
 		t.Fatalf("score/url: %+v", res.Hits[0])
 	}
-	if m.lastLimit != 5 || m.lastModel != "m1" {
-		t.Fatalf("vector store called with limit=%d model=%q", m.lastLimit, m.lastModel)
+	if m.lastLimit != 5 || m.lastScope != (domain.VectorScope{Model: "m1", Owner: me().String()}) {
+		t.Fatalf("vector store called with limit=%d scope=%+v", m.lastLimit, m.lastScope)
 	}
 }
 
@@ -336,20 +360,20 @@ func TestSearchValidationAndUpstreamFailures(t *testing.T) {
 		q     string
 		limit int
 	}{"empty": {" ", 5}, "long": {string(make([]rune, 501)), 5}, "limit 0": {"x", 0}, "limit 51": {"x", 51}} {
-		if _, err := s.Search(context.Background(), tc.q, tc.limit); domain.KindOf(err) != domain.KindInvalid {
+		if _, err := s.Search(context.Background(), me(), tc.q, tc.limit); domain.KindOf(err) != domain.KindInvalid {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	m.embedErr = errors.New("sidecar down")
-	if _, err := s.Search(context.Background(), "x", 5); domain.KindOf(err) != domain.KindUnavailable {
+	if _, err := s.Search(context.Background(), me(), "x", 5); domain.KindOf(err) != domain.KindUnavailable {
 		t.Errorf("embedder down: %v", err)
 	}
 	m.embedErr = embedding.ErrInvalidInput
-	if _, err := s.Search(context.Background(), "x", 5); domain.KindOf(err) != domain.KindInvalid {
+	if _, err := s.Search(context.Background(), me(), "x", 5); domain.KindOf(err) != domain.KindInvalid {
 		t.Errorf("rejected query: %v", err)
 	}
 	m.embedErr, m.embedModel = nil, "other-model"
-	if _, err := s.Search(context.Background(), "x", 5); domain.KindOf(err) != domain.KindUnavailable {
+	if _, err := s.Search(context.Background(), me(), "x", 5); domain.KindOf(err) != domain.KindUnavailable {
 		t.Errorf("model changed: %v", err)
 	}
 }
@@ -427,7 +451,7 @@ func TestSearchCutsOffWeakHits(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			res, err := searchService(build(), tc.cfg).Search(context.Background(), "hund", 10)
+			res, err := searchService(build(), tc.cfg).Search(context.Background(), me(), "hund", 10)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -444,7 +468,7 @@ func TestSearchCachesQueryEmbeddings(t *testing.T) {
 	s := searchService(m, config.Search{CacheSize: 2})
 	ctx := context.Background()
 	for _, q := range []string{"a", "a", "b", "a", "c", "a"} {
-		if _, err := s.Search(ctx, q, 5); err != nil {
+		if _, err := s.Search(ctx, me(), q, 5); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -453,10 +477,10 @@ func TestSearchCachesQueryEmbeddings(t *testing.T) {
 		t.Fatalf("sidecar called %d times, want 3", got)
 	}
 	nocache := newMem()
-	if _, err := searchService(nocache, config.Search{}).Search(ctx, "a", 5); err != nil {
+	if _, err := searchService(nocache, config.Search{}).Search(ctx, me(), "a", 5); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := searchService(nocache, config.Search{}).Search(ctx, "a", 5); err != nil {
+	if _, err := searchService(nocache, config.Search{}).Search(ctx, me(), "a", 5); err != nil {
 		t.Fatal(err)
 	}
 	if got := nocache.embedCalls.Load(); got != 2 {
@@ -470,12 +494,12 @@ func TestSearchDoesNotCacheAFailedEmbedding(t *testing.T) {
 	m.embedErr = errors.New("sidecar down")
 	s := searchService(m, config.Search{CacheSize: 4})
 	for range 2 {
-		if _, err := s.Search(context.Background(), "x", 5); err == nil {
+		if _, err := s.Search(context.Background(), me(), "x", 5); err == nil {
 			t.Fatal("want an error")
 		}
 	}
 	m.embedErr = nil
-	if _, err := s.Search(context.Background(), "x", 5); err != nil {
+	if _, err := s.Search(context.Background(), me(), "x", 5); err != nil {
 		t.Fatalf("after recovery the query must work: %v", err)
 	}
 	if got := m.embedCalls.Load(); got != 3 {
@@ -494,7 +518,7 @@ func TestSearchHidesImagesThatAreNotIndexed(t *testing.T) {
 	}
 	// a failed re-index leaves the old vector in the store; the image must not be found through it
 	m.hits = []domain.VectorHit{hit(failed, 0.9), hit(ok, 0.8), hit(pending, 0.7)}
-	res, err := searchService(m, config.Search{}).Search(context.Background(), "hund", 10)
+	res, err := searchService(m, config.Search{}).Search(context.Background(), me(), "hund", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +541,7 @@ func TestRelativeCutoffDoesNotDropEverythingWhenTheBestScoreIsNegative(t *testin
 		m.hits = append(m.hits, hit(id, score))
 	}
 	// 0.6 x -0.05 is -0.03, which is above the best hit itself: a naive floor would reject every result
-	res, err := searchService(m, config.Search{RelativeScore: 0.6}).Search(context.Background(), "hund", 10)
+	res, err := searchService(m, config.Search{RelativeScore: 0.6}).Search(context.Background(), me(), "hund", 10)
 	if err != nil {
 		t.Fatal(err)
 	}

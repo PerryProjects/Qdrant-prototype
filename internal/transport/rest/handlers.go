@@ -253,7 +253,7 @@ func cleanFilename(name string) string {
 // listImages godoc
 //
 //	@ID			listImages
-//	@Summary	List images, newest first
+//	@Summary	List your images, newest first
 //	@Tags		images
 //	@Produce	json
 //	@Security	BearerAuth
@@ -268,7 +268,11 @@ func (h *handlers) listImages(c *echo.Context) error {
 	if err != nil || limit < 1 || limit > 100 {
 		return invalid("limit must be between 1 and 100")
 	}
-	items, next, err := h.deps.Images.List(c.Request().Context(), limit, c.QueryParam("cursor"))
+	uid, err := currentClaims(c).UserID()
+	if err != nil {
+		return err
+	}
+	items, next, err := h.deps.Images.List(c.Request().Context(), uid, limit, c.QueryParam("cursor"))
 	if err != nil {
 		return err
 	}
@@ -297,7 +301,11 @@ func (h *handlers) getImage(c *echo.Context) error {
 	if err != nil {
 		return invalid("invalid image id")
 	}
-	v, err := h.deps.Images.Get(c.Request().Context(), id)
+	uid, err := currentClaims(c).UserID()
+	if err != nil {
+		return err
+	}
+	v, err := h.deps.Images.Get(c.Request().Context(), uid, id)
 	if err != nil {
 		return err
 	}
@@ -309,7 +317,7 @@ func (h *handlers) getImage(c *echo.Context) error {
 // search godoc
 //
 //	@ID			search
-//	@Summary	Find images that match a text (German or English), optionally refined by feedback
+//	@Summary	Find your images that match a text (German or English), optionally refined by feedback
 //	@Tags		search
 //	@Produce	json
 //	@Security	BearerAuth
@@ -334,7 +342,11 @@ func (h *handlers) search(c *echo.Context) error {
 	if ref.Unlike, err = queryIDs(c, "unlike"); err != nil {
 		return err
 	}
-	res, err := h.deps.Search.Refine(c.Request().Context(), c.QueryParam("q"), limit, ref)
+	uid, err := currentClaims(c).UserID()
+	if err != nil {
+		return err
+	}
+	res, err := h.deps.Search.Refine(c.Request().Context(), uid, c.QueryParam("q"), limit, ref)
 	if err != nil {
 		return err
 	}
@@ -362,7 +374,7 @@ func queryIDs(c *echo.Context, name string) ([]uuid.UUID, error) {
 // similar godoc
 //
 //	@ID			similarImages
-//	@Summary	Find the images that look most like one image
+//	@Summary	Find your images that look most like one of them
 //	@Tags		search
 //	@Produce	json
 //	@Security	BearerAuth
@@ -383,7 +395,11 @@ func (h *handlers) similar(c *echo.Context) error {
 	if err != nil || limit < 1 || limit > service.MaxHits {
 		return invalid("limit must be between 1 and 50")
 	}
-	res, err := h.deps.Search.Similar(c.Request().Context(), id, limit)
+	uid, err := currentClaims(c).UserID()
+	if err != nil {
+		return err
+	}
+	res, err := h.deps.Search.Similar(c.Request().Context(), uid, id, limit)
 	if err != nil {
 		return err
 	}

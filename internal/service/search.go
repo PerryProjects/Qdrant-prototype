@@ -23,9 +23,14 @@ type (
 	}
 	// VectorSearcher finds the nearest image vectors.
 	VectorSearcher interface {
-		Search(ctx context.Context, vector []float32, limit int, model string) ([]domain.VectorHit, error)
+		Search(ctx context.Context, vector []float32, limit int, scope domain.VectorScope) ([]domain.VectorHit, error)
 		// Recommend finds the vectors nearest to the stored vectors of the given images (without them).
-		Recommend(ctx context.Context, positive []string, limit int, model string) ([]domain.VectorHit, error)
+		Recommend(
+			ctx context.Context,
+			positive []string,
+			limit int,
+			scope domain.VectorScope,
+		) ([]domain.VectorHit, error)
 		// Vectors returns stored vectors; unknown IDs are missing from the result.
 		Vectors(ctx context.Context, ids []string) (map[string][]float32, error)
 	}
@@ -119,14 +124,21 @@ type Refinement struct {
 	Like, Unlike []uuid.UUID
 }
 
-// Search finds the images that best match the text.
-func (s *Search) Search(ctx context.Context, query string, limit int) (SearchResult, error) {
-	return s.Refine(ctx, query, limit, Refinement{})
+// Search finds the images of owner that best match the text.
+func (s *Search) Search(ctx context.Context, owner uuid.UUID, query string, limit int) (SearchResult, error) {
+	return s.Refine(ctx, owner, query, limit, Refinement{})
 }
 
 // Refine finds the images that best match the text, moved a little towards the liked images and away from the
-// unliked ones. Without feedback it is Search. Image IDs that are not in the index are ignored.
-func (s *Search) Refine(ctx context.Context, query string, limit int, ref Refinement) (SearchResult, error) {
+// unliked ones. Without feedback it is Search. Every user searches only their own images; feedback IDs of images that
+// are not in the index or belong to someone else are ignored.
+func (s *Search) Refine(
+	ctx context.Context,
+	owner uuid.UUID,
+	query string,
+	limit int,
+	ref Refinement,
+) (SearchResult, error) {
 	query = strings.TrimSpace(query)
 	switch {
 	case query == "":
@@ -147,12 +159,12 @@ func (s *Search) Refine(ctx context.Context, query string, limit int, ref Refine
 	if err != nil {
 		return SearchResult{}, err
 	}
-	vector, refined, err := s.refine(ctx, prepared.embedding.Vector, ref)
+	vector, refined, err := s.refine(ctx, owner, prepared.embedding.Vector, ref)
 	if err != nil {
 		return SearchResult{}, err
 	}
 
-	hits, err := s.Vectors.Search(ctx, vector, limit, s.Model)
+	hits, err := s.Vectors.Search(ctx, vector, limit, s.scope(owner))
 	if err != nil {
 		return SearchResult{}, s.vectorsUnavailable("vector search failed", err)
 	}
@@ -163,7 +175,7 @@ func (s *Search) Refine(ctx context.Context, query string, limit int, ref Refine
 	// cut-off applies.
 	hits = s.cutoff(hits, !refined)
 
-	out, err := s.hits(ctx, hits)
+	out, err := s.hits(ctx, owner, hits)
 	if err != nil {
 		return SearchResult{}, err
 	}
@@ -172,7 +184,7 @@ func (s *Search) Refine(ctx context.Context, query string, limit int, ref Refine
 
 // Similar finds the images that look most like the given one, without it. Every neighbour is returned (up to
 // limit): there is no score cut-off because "the nearest images" is the question.
-func (s *Search) Similar(ctx context.Context, id uuid.UUID, limit int) (SearchResult, error) {
+func (s *Search) Similar(ctx context.Context, owner, id uuid.UUID, limit int) (SearchResult, error) {
 	if limit < 1 || limit > MaxHits {
 		return SearchResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "limit must be between 1 and 50")
 	}
@@ -180,18 +192,23 @@ func (s *Search) Similar(ctx context.Context, id uuid.UUID, limit int) (SearchRe
 	if err != nil {
 		return SearchResult{}, err
 	}
-	if img, ok := rows[id]; !ok || img.Status != domain.StatusIndexed {
+	if img, ok := rows[id]; !ok || img.Status != domain.StatusIndexed || !ownedBy(img, owner) {
 		return SearchResult{}, domain.NewError(domain.KindNotFound, "not_found", "image not found or not indexed yet")
 	}
-	hits, err := s.Vectors.Recommend(ctx, []string{id.String()}, limit, s.Model)
+	hits, err := s.Vectors.Recommend(ctx, []string{id.String()}, limit, s.scope(owner))
 	if err != nil {
 		return SearchResult{}, s.vectorsUnavailable("similar search failed", err)
 	}
-	out, err := s.hits(ctx, hits)
+	out, err := s.hits(ctx, owner, hits)
 	if err != nil {
 		return SearchResult{}, err
 	}
 	return SearchResult{Query: id.String(), Model: s.Model, Hits: out}, nil
+}
+
+// scope restricts a vector search to the indexed model and the owner's images.
+func (s *Search) scope(owner uuid.UUID) domain.VectorScope {
+	return domain.VectorScope{Model: s.Model, Owner: owner.String()}
 }
 
 func (s *Search) vectorsUnavailable(msg string, err error) error {
@@ -201,13 +218,21 @@ func (s *Search) vectorsUnavailable(msg string, err error) error {
 
 // refine moves the query vector towards the liked images and away from the unliked ones. It reports whether it
 // changed anything.
-func (s *Search) refine(ctx context.Context, query []float32, ref Refinement) ([]float32, bool, error) {
+func (s *Search) refine(
+	ctx context.Context,
+	owner uuid.UUID,
+	query []float32,
+	ref Refinement,
+) ([]float32, bool, error) {
 	if len(ref.Like) == 0 && len(ref.Unlike) == 0 {
 		return query, false, nil
 	}
-	ids := make([]string, 0, len(ref.Like)+len(ref.Unlike))
-	for _, id := range append(slices.Clone(ref.Like), ref.Unlike...) {
-		ids = append(ids, id.String())
+	ids, err := s.ownedIDs(ctx, owner, append(slices.Clone(ref.Like), ref.Unlike...))
+	if err != nil {
+		return nil, false, err
+	}
+	if len(ids) == 0 {
+		return query, false, nil
 	}
 	stored, err := s.Vectors.Vectors(ctx, ids)
 	if err != nil {
@@ -239,6 +264,22 @@ func (s *Search) refine(ctx context.Context, query []float32, ref Refinement) ([
 	return out, changed, nil
 }
 
+// ownedIDs returns those of ids that are images of owner. Only the owner's images may steer a query: another user's
+// vector would leak what their images look like.
+func (s *Search) ownedIDs(ctx context.Context, owner uuid.UUID, ids []uuid.UUID) ([]string, error) {
+	rows, err := s.Images.GetMany(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for id, img := range rows {
+		if ownedBy(img, owner) {
+			out = append(out, id.String())
+		}
+	}
+	return out, nil
+}
+
 func vectorNorm(v []float32) float32 {
 	var sum float64
 	for _, x := range v {
@@ -251,9 +292,9 @@ func vectorNorm(v []float32) float32 {
 }
 
 // hits turns vector hits into results: it keeps the vector store's ranking and leaves out hits without a
-// database row (deleted or orphaned) and images that are not indexed (e.g. a failed re-index left the old
-// vector behind).
-func (s *Search) hits(ctx context.Context, found []domain.VectorHit) ([]Hit, error) {
+// database row (deleted or orphaned), images that are not indexed (e.g. a failed re-index left the old
+// vector behind) and, should the vector store's owner field be stale, images of other users.
+func (s *Search) hits(ctx context.Context, owner uuid.UUID, found []domain.VectorHit) ([]Hit, error) {
 	ids := make([]uuid.UUID, 0, len(found))
 	for _, h := range found {
 		if id, err := uuid.Parse(h.ID); err == nil {
@@ -271,7 +312,7 @@ func (s *Search) hits(ctx context.Context, found []domain.VectorHit) ([]Hit, err
 			continue
 		}
 		img, ok := rows[id]
-		if !ok || img.Status != domain.StatusIndexed {
+		if !ok || img.Status != domain.StatusIndexed || !ownedBy(img, owner) {
 			continue
 		}
 		url, serr := s.Blobs.PresignGet(ctx, img.S3Key, s.presignTTL)

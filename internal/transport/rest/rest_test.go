@@ -79,6 +79,7 @@ func (f *fakeAuth) Me(context.Context, uuid.UUID) (domain.User, error) { return 
 type fakeImages struct {
 	uploaded []service.UploadInput
 	err      error
+	owners   []uuid.UUID // the owner of every Get and List call
 }
 
 func (f *fakeImages) Upload(_ context.Context, in service.UploadInput) (service.UploadResult, error) {
@@ -90,7 +91,8 @@ func (f *fakeImages) Upload(_ context.Context, in service.UploadInput) (service.
 	f.uploaded = append(f.uploaded, in)
 	return service.UploadResult{ID: uuid.MustParse(imgID), Queued: true}, nil
 }
-func (f *fakeImages) Get(_ context.Context, id uuid.UUID) (service.ImageView, error) {
+func (f *fakeImages) Get(_ context.Context, owner, id uuid.UUID) (service.ImageView, error) {
+	f.owners = append(f.owners, owner)
 	if id.String() != imgID {
 		return service.ImageView{}, domain.NewError(domain.KindNotFound, "not_found", "image not found")
 	}
@@ -102,8 +104,14 @@ func (f *fakeImages) Get(_ context.Context, id uuid.UUID) (service.ImageView, er
 		Status:      domain.StatusIndexed,
 		CreatedAt:   time.Unix(1_700_000_000, 0).UTC(), URL: "https://s3.example/a?sig"}, nil
 }
-func (f *fakeImages) List(_ context.Context, _ int, after string) ([]service.ImageView, string, error) {
-	v, _ := f.Get(context.Background(), uuid.MustParse(imgID))
+
+func (f *fakeImages) List(
+	_ context.Context,
+	owner uuid.UUID,
+	_ int,
+	after string,
+) ([]service.ImageView, string, error) {
+	v, _ := f.Get(context.Background(), owner, uuid.MustParse(imgID))
 	if after == "" {
 		return []service.ImageView{v}, "cursor-2", nil
 	}
@@ -115,9 +123,17 @@ type fakeSearch struct {
 	translated string
 	ref        service.Refinement // the feedback of the last search
 	similar    uuid.UUID          // the image of the last similar request
+	owners     []uuid.UUID        // the owner of every call
 }
 
-func (f *fakeSearch) Refine(_ context.Context, q string, _ int, ref service.Refinement) (service.SearchResult, error) {
+func (f *fakeSearch) Refine(
+	_ context.Context,
+	owner uuid.UUID,
+	q string,
+	_ int,
+	ref service.Refinement,
+) (service.SearchResult, error) {
+	f.owners = append(f.owners, owner)
 	if strings.TrimSpace(q) == "" {
 		return service.SearchResult{}, domain.NewError(
 			domain.KindInvalid,
@@ -129,7 +145,8 @@ func (f *fakeSearch) Refine(_ context.Context, q string, _ int, ref service.Refi
 	return service.SearchResult{Query: q, Translated: f.translated, Model: "m1", Hits: f.hits}, nil
 }
 
-func (f *fakeSearch) Similar(_ context.Context, id uuid.UUID, _ int) (service.SearchResult, error) {
+func (f *fakeSearch) Similar(_ context.Context, owner, id uuid.UUID, _ int) (service.SearchResult, error) {
+	f.owners = append(f.owners, owner)
 	if id.String() != imgID {
 		return service.SearchResult{}, domain.NewError(domain.KindNotFound, "not_found", "image not found")
 	}
@@ -172,11 +189,17 @@ func (f *fakeLimiter) Hit(_ context.Context, key string) (int, error) {
 
 type panicSearch struct{}
 
-func (panicSearch) Refine(context.Context, string, int, service.Refinement) (service.SearchResult, error) {
+func (panicSearch) Refine(
+	context.Context,
+	uuid.UUID,
+	string,
+	int,
+	service.Refinement,
+) (service.SearchResult, error) {
 	panic("boom")
 }
 
-func (panicSearch) Similar(context.Context, uuid.UUID, int) (service.SearchResult, error) {
+func (panicSearch) Similar(context.Context, uuid.UUID, uuid.UUID, int) (service.SearchResult, error) {
 	panic("boom")
 }
 
@@ -663,6 +686,11 @@ func TestImagesListAndGet(t *testing.T) {
 	}
 	wantError(t, h.do("GET", "/api/v1/images/"+uuid.NewString(), nil, tok), 404, "not_found")
 	wantError(t, h.do("GET", "/api/v1/images/not-a-uuid", nil, tok), 400, "invalid_input")
+	for _, o := range h.images.owners {
+		if o != h.auth.user.ID {
+			t.Fatalf("the library must be the signed-in user's: owners %v, user %v", h.images.owners, h.auth.user.ID)
+		}
+	}
 }
 
 func TestSearch(t *testing.T) {
@@ -696,6 +724,19 @@ func TestSearch(t *testing.T) {
 	}
 	wantError(t, h.do("GET", "/api/v1/search", nil, tok), 400, "invalid_input")
 	wantError(t, h.do("GET", "/api/v1/search?q=x&limit=51", nil, tok), 400, "invalid_input")
+	h.do("GET", "/api/v1/images/"+imgID+"/similar", nil, tok)
+	for _, o := range h.search.owners {
+		if o != h.auth.user.ID {
+			t.Fatalf(
+				"searches must be scoped to the signed-in user: owners %v, user %v",
+				h.search.owners,
+				h.auth.user.ID,
+			)
+		}
+	}
+	if len(h.search.owners) < 3 {
+		t.Fatalf("calls = %d", len(h.search.owners))
+	}
 }
 
 func TestSearchPassesFeedbackToTheService(t *testing.T) {

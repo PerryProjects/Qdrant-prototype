@@ -22,8 +22,11 @@ import (
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 )
 
-// payloadModel is the payload field that holds the embedding model; searches filter on it.
-const payloadModel = "model"
+// Payload fields that every search filters on: the embedding model and the owner (a user ID).
+const (
+	payloadModel = "model"
+	payloadOwner = "owner"
+)
 
 const (
 	requestTimeout   = 30 * time.Second
@@ -192,9 +195,15 @@ func (c *Client) ensureCollection(ctx context.Context, dim int, lostRace bool) e
 	default:
 		return err
 	}
-	idx := map[string]any{"field_name": payloadModel, "field_schema": "keyword"}
-	if err = c.do(ctx, http.MethodPut, c.path("/index?wait=true"), idx, nil); err != nil {
-		return fmt.Errorf("creating payload index: %w", err)
+	// Creating an index that exists is a no-op, so collections from before the owner field get it too. The owner index
+	// is a tenant index: Qdrant keeps each owner's points together, so a filtered search reads only that owner's data.
+	for _, idx := range []map[string]any{
+		{"field_name": payloadModel, "field_schema": "keyword"},
+		{"field_name": payloadOwner, "field_schema": map[string]any{"type": "keyword", "is_tenant": true}},
+	} {
+		if err = c.do(ctx, http.MethodPut, c.path("/index?wait=true"), idx, nil); err != nil {
+			return fmt.Errorf("creating payload index: %w", err)
+		}
 	}
 	return nil
 }
@@ -209,16 +218,19 @@ func (c *Client) UpsertBatch(ctx context.Context, points []domain.VectorPoint) e
 		pts[i] = map[string]any{
 			"id":      p.ID,
 			"vector":  p.Vector,
-			"payload": map[string]any{payloadModel: p.Model},
+			"payload": map[string]any{payloadModel: p.Model, payloadOwner: p.Owner},
 		}
 	}
 	return c.do(ctx, http.MethodPut, c.path("/points?wait=true"), map[string]any{"points": pts}, nil)
 }
 
-// modelFilter restricts a query to vectors produced by `model` and leaves out the points `exclude`.
-func modelFilter(model string, exclude ...string) map[string]any {
+// scopeFilter restricts a query to the vectors of the scope's model and owner and leaves out the points `exclude`.
+func scopeFilter(scope domain.VectorScope, exclude ...string) map[string]any {
 	f := map[string]any{
-		"must": []map[string]any{{"key": payloadModel, "match": map[string]any{"value": model}}},
+		"must": []map[string]any{
+			{"key": payloadModel, "match": map[string]any{"value": scope.Model}},
+			{"key": payloadOwner, "match": map[string]any{"value": scope.Owner}},
+		},
 	}
 	if len(exclude) > 0 {
 		f["must_not"] = []map[string]any{{"has_id": exclude}}
@@ -252,21 +264,26 @@ func (c *Client) query(ctx context.Context, query any, limit int, filter map[str
 	return hits, nil
 }
 
-// Search returns the nearest points, restricted to vectors produced by `model`.
-func (c *Client) Search(ctx context.Context, vector []float32, limit int, model string) ([]domain.VectorHit, error) {
-	return c.query(ctx, vector, limit, modelFilter(model))
+// Search returns the nearest points, restricted to the scope (model and owner).
+func (c *Client) Search(
+	ctx context.Context,
+	vector []float32,
+	limit int,
+	scope domain.VectorScope,
+) ([]domain.VectorHit, error) {
+	return c.query(ctx, vector, limit, scopeFilter(scope))
 }
 
 // Recommend returns the points nearest to the stored vectors of the `positive` points (Qdrant's recommend query,
-// strategy average_vector), restricted to `model` and without the examples themselves.
+// strategy average_vector), restricted to the scope and without the examples themselves.
 func (c *Client) Recommend(
 	ctx context.Context,
 	positive []string,
 	limit int,
-	model string,
+	scope domain.VectorScope,
 ) ([]domain.VectorHit, error) {
 	q := map[string]any{"recommend": map[string]any{"positive": positive, "strategy": "average_vector"}}
-	return c.query(ctx, q, limit, modelFilter(model, positive...))
+	return c.query(ctx, q, limit, scopeFilter(scope, positive...))
 }
 
 // Vectors returns the stored vectors of the given points. Unknown IDs are missing from the result.

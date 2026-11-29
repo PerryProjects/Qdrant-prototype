@@ -38,13 +38,19 @@ type (
 	// ImageService is the image use case (implemented by internal/service).
 	ImageService interface {
 		Upload(ctx context.Context, in service.UploadInput) (service.UploadResult, error)
-		Get(ctx context.Context, id uuid.UUID) (service.ImageView, error)
-		List(ctx context.Context, limit int, after string) ([]service.ImageView, string, error)
+		Get(ctx context.Context, owner, id uuid.UUID) (service.ImageView, error)
+		List(ctx context.Context, owner uuid.UUID, limit int, after string) ([]service.ImageView, string, error)
 	}
 	// SearchService is the search use case: text search (optionally refined by feedback) and image-to-image.
 	SearchService interface {
-		Refine(ctx context.Context, query string, limit int, ref service.Refinement) (service.SearchResult, error)
-		Similar(ctx context.Context, id uuid.UUID, limit int) (service.SearchResult, error)
+		Refine(
+			ctx context.Context,
+			owner uuid.UUID,
+			query string,
+			limit int,
+			ref service.Refinement,
+		) (service.SearchResult, error)
+		Similar(ctx context.Context, owner, id uuid.UUID, limit int) (service.SearchResult, error)
 	}
 	// AdminService is the admin use case.
 	AdminService interface {

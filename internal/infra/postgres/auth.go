@@ -48,6 +48,12 @@ func (r *UserRepo) GetByID(ctx context.Context, id uuid.UUID) (domain.User, erro
 	return r.one(ctx, r.q.User.WithContext(ctx).Where(r.q.User.ID.Eq(id)).First)
 }
 
+// FirstAdmin returns the administrator created first (the owner of imported images).
+func (r *UserRepo) FirstAdmin(ctx context.Context) (domain.User, error) {
+	u := r.q.User
+	return r.one(ctx, u.WithContext(ctx).Where(u.Role.Eq(string(domain.RoleAdmin))).Order(u.CreatedAt, u.ID).First)
+}
+
 func (r *UserRepo) one(_ context.Context, first func() (*model.User, error)) (domain.User, error) {
 	m, err := first()
 	if errors.Is(err, gorm.ErrRecordNotFound) {

@@ -79,7 +79,7 @@ task web:dev                                                 # Vite on :5173, pr
 ----
 imgsearch serve                       API + frontend
 imgsearch worker                      indexing worker
-imgsearch import --prefix photos/     register existing S3 objects and queue them (idempotent)
+imgsearch import --prefix photos/     register existing S3 objects for the first admin and queue them (idempotent)
 imgsearch user create --email … [--role user|admin] [--password-stdin]
 ----
 
@@ -614,7 +614,15 @@ binary quantization (0.51) lost recall on the same data and are not used. The cl
 and asks only for IDs and scores. Existing collections keep their vector type. The test data are synthetic
 (combinations of real embeddings); measure with your own images before relying on the memory figure.
 
-Search uses the Query API (`POST /points/query`) with a payload filter on the indexed `model` field. "Similar images"
+Every user finds only their own images. Each point carries its embedding `model` and its `owner` (a user ID) in the
+payload, and every search filters on both. `owner` is a tenant index (`is_tenant`), so Qdrant keeps each user's points
+together and a filtered search reads only that user's part. The API also drops any hit, feedback image or "similar"
+example whose database row belongs to someone else, so a stale payload cannot leak an image. Images registered by
+`imgsearch import` belong to the first administrator; a migration gave older images without an owner to that account.
+Points written before the owner field have none and are found by nobody: after the upgrade run
+`POST /api/v1/admin/reindex?scope=all` once.
+
+Search uses the Query API (`POST /points/query`) with that payload filter. "Similar images"
 is a `recommend` query (strategy `average_vector`) from the stored vector of one image; the points of the examples are
 left out of the result. "More / less like this" reads the stored vectors of the chosen images (`POST /points` with
 `with_vector`) and mixes them into the query vector in the service, because the recommend strategies cannot weight a
@@ -756,8 +764,7 @@ From the same review, not fixed yet:
 * Logout racing a refresh of the same session may be treated as token reuse and end all of that user's sessions
   (the reviewer was unsure; not reproduced).
 
-* All signed-in users see all images; the owner is stored but not used for filtering.
 * Access tokens cannot be revoked before they expire (15 min). A disabled user can no longer refresh.
 * No password reset, e-mail verification, user management API/UI or account lockout. Rate limiting is per IP with a
   fixed window (a burst of up to 2× at the window edge). HS256 with one secret and no key rotation.
-* Search is text-to-image only; there is no query cache, no CORS and no compression (the ingress should do that).
+* There is no CORS and no compression (the ingress should do that).

@@ -17,6 +17,7 @@ const (
 	keyStatus  = "status"
 	keyPoints  = "points"
 	keyModel   = "model"
+	keyOwner   = "owner"
 	keyVectors = "vectors"
 	keyVector  = "vector"
 	keyOpID    = "operation_id"
@@ -133,7 +134,10 @@ func createIndex(w http.ResponseWriter, col *collection, body map[string]any) {
 		reply(w, http.StatusNotFound, "collection missing")
 		return
 	}
-	if body["field_name"] != keyModel || body["field_schema"] != "keyword" {
+	schema, _ := body["field_schema"].(map[string]any)
+	model := body["field_name"] == keyModel && body["field_schema"] == "keyword"
+	owner := body["field_name"] == keyOwner && schema["type"] == "keyword" && schema["is_tenant"] == true
+	if !model && !owner {
 		reply(w, http.StatusBadRequest, "unexpected index request")
 		return
 	}
@@ -174,7 +178,7 @@ func queryPoints(w http.ResponseWriter, col *collection, body map[string]any) {
 		return
 	}
 	limit, _ := body["limit"].(float64)
-	hits := search(col, q, modelFilter(body), excludedIDs(body), int(limit))
+	hits := search(col, q, mustMatch(body), excludedIDs(body), int(limit))
 	out := make([]map[string]any, 0, len(hits))
 	for _, h := range hits {
 		out = append(out, map[string]any{"id": h.id, "version": 1, "score": h.score, keyPayload: h.p.payload})
@@ -239,21 +243,20 @@ func excludedIDs(body map[string]any) map[string]bool {
 	return out
 }
 
-// modelFilter extracts the value of the `model` match condition ("" = no filter).
-func modelFilter(body map[string]any) string {
+// mustMatch extracts the `must: [{key, match: {value}}]` conditions as payload key -> required value.
+func mustMatch(body map[string]any) map[string]string {
 	fl, _ := body["filter"].(map[string]any)
 	must, _ := fl["must"].([]any)
+	out := map[string]string{}
 	for _, c := range must {
 		cm, _ := c.(map[string]any)
-		if cm["key"] != keyModel {
-			continue
-		}
+		key, _ := cm["key"].(string)
 		match, _ := cm["match"].(map[string]any)
-		if v, ok := match["value"].(string); ok {
-			return v
+		if v, ok := match["value"].(string); ok && key != "" {
+			out[key] = v
 		}
 	}
-	return ""
+	return out
 }
 
 type scored struct {
@@ -262,10 +265,10 @@ type scored struct {
 	p     point
 }
 
-func search(col *collection, q []float32, wantModel string, exclude map[string]bool, limit int) []scored {
+func search(col *collection, q []float32, want map[string]string, exclude map[string]bool, limit int) []scored {
 	var all []scored
 	for id, p := range col.points {
-		if exclude[id] || (wantModel != "" && p.payload[keyModel] != wantModel) {
+		if exclude[id] || !matches(p.payload, want) {
 			continue
 		}
 		all = append(all, scored{id, cosine(q, p.vector), p})
@@ -284,6 +287,15 @@ func search(col *collection, q []float32, wantModel string, exclude map[string]b
 		all = all[:limit]
 	}
 	return all
+}
+
+func matches(payload map[string]any, want map[string]string) bool {
+	for k, v := range want {
+		if payload[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 // toVector converts a decoded JSON array of numbers into a float32 vector.

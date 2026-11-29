@@ -28,7 +28,8 @@ type (
 	ImageRepo interface {
 		Insert(ctx context.Context, im domain.Image) error
 		Get(ctx context.Context, id uuid.UUID) (domain.Image, error)
-		List(ctx context.Context, limit int, after string) ([]domain.Image, string, error)
+		// List returns the images of owner, newest first.
+		List(ctx context.Context, owner uuid.UUID, limit int, after string) ([]domain.Image, string, error)
 		IDs(ctx context.Context, onlyUnindexed bool) iter.Seq2[uuid.UUID, error]
 		Stats(ctx context.Context) (map[domain.ImageStatus]int, error)
 		ClaimStuck(ctx context.Context, createdBefore, claimedBefore time.Time, limit int) ([]uuid.UUID, error)
@@ -166,18 +167,21 @@ func (s *Images) discardBlob(ctx context.Context, key string) {
 	}
 }
 
-// Get returns one image with a download URL.
-func (s *Images) Get(ctx context.Context, id uuid.UUID) (ImageView, error) {
+// Get returns one image of owner with a download URL. Another user's image is "not found", like a missing one.
+func (s *Images) Get(ctx context.Context, owner, id uuid.UUID) (ImageView, error) {
 	img, err := s.Repo.Get(ctx, id)
 	if err != nil {
 		return ImageView{}, err
 	}
+	if !ownedBy(img, owner) {
+		return ImageView{}, errImageNotFound
+	}
 	return s.view(ctx, img)
 }
 
-// List returns a page of images, newest first, and the cursor of the next page ("" at the end).
-func (s *Images) List(ctx context.Context, limit int, after string) ([]ImageView, string, error) {
-	imgs, next, err := s.Repo.List(ctx, limit, after)
+// List returns a page of owner's images, newest first, and the cursor of the next page ("" at the end).
+func (s *Images) List(ctx context.Context, owner uuid.UUID, limit int, after string) ([]ImageView, string, error) {
+	imgs, next, err := s.Repo.List(ctx, owner, limit, after)
 	if err != nil {
 		return nil, "", err
 	}
@@ -190,6 +194,14 @@ func (s *Images) List(ctx context.Context, limit int, after string) ([]ImageView
 		out = append(out, v)
 	}
 	return out, next, nil
+}
+
+var errImageNotFound = domain.NewError(domain.KindNotFound, "not_found", "image not found")
+
+// ownedBy reports whether img belongs to owner. Every user sees only their own images; an image without an owner
+// belongs to nobody.
+func ownedBy(img domain.Image, owner uuid.UUID) bool {
+	return img.OwnerID != nil && *img.OwnerID == owner
 }
 
 func (s *Images) view(ctx context.Context, img domain.Image) (ImageView, error) {

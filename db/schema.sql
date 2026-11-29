@@ -42,8 +42,8 @@ CREATE TABLE images (
 CREATE UNIQUE INDEX images_s3_key_key ON images (s3_key);
 -- the housekeeping's search for pending images whose job never arrived
 CREATE INDEX images_pending_idx ON images (created_at) WHERE status = 'pending';
--- keyset pagination of the library view
-CREATE INDEX images_created_idx ON images (created_at DESC, id DESC);
+-- keyset pagination of a user's library view (every user sees only their own images)
+CREATE INDEX images_owner_created_idx ON images (owner_id, created_at DESC, id DESC);
 
 -- Fixed-window request counters shared by all API replicas (login/refresh rate limit). The window comes from the
 -- database clock (the default), so replicas with skewed clocks still agree.

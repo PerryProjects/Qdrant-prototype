@@ -31,7 +31,7 @@ func TestSearchEmbedsTheEnglishTranslation(t *testing.T) {
 	t.Parallel()
 	m := newMem()
 	m.translations = map[string]string{"Hund am Strand": "dog on the beach"}
-	res, err := translatingService(m, config.Search{}).Search(context.Background(), " Hund am Strand ", 5)
+	res, err := translatingService(m, config.Search{}).Search(context.Background(), me(), " Hund am Strand ", 5)
 	if err != nil || res.Query != "Hund am Strand" || res.Translated != "dog on the beach" {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -44,7 +44,7 @@ func TestAQueryThatIsAlreadyEnglishIsEmbeddedAsTyped(t *testing.T) {
 	t.Parallel()
 	m := newMem()
 	m.translations = map[string]string{"Red Sports Car": "red sports car"} // same text, other case
-	res, err := translatingService(m, config.Search{}).Search(context.Background(), "Red Sports Car", 5)
+	res, err := translatingService(m, config.Search{}).Search(context.Background(), me(), "Red Sports Car", 5)
 	if err != nil || res.Translated != "" || len(m.embedded) != 1 || m.embedded[0] != "Red Sports Car" {
 		t.Fatalf("%+v %v %v", res, err, m.embedded)
 	}
@@ -55,18 +55,18 @@ func TestAFailedTranslationFallsBackAndIsNotCached(t *testing.T) {
 	m := newMem()
 	m.translateErr = fmt.Errorf("sidecar: %w", domain.ErrBackendDown)
 	s := translatingService(m, config.Search{CacheSize: 10})
-	res, err := s.Search(context.Background(), "Hund", 5)
+	res, err := s.Search(context.Background(), me(), "Hund", 5)
 	if err != nil || res.Translated != "" || m.embedded[0] != "Hund" {
 		t.Fatalf("a failed translation must not fail the search: %+v %v %v", res, err, m.embedded)
 	}
-	if _, err = s.Search(context.Background(), "Hund", 5); err != nil || m.translateCalls.Load() != 2 {
+	if _, err = s.Search(context.Background(), me(), "Hund", 5); err != nil || m.translateCalls.Load() != 2 {
 		t.Fatalf("the fallback must not be cached (translator calls %d): %v", m.translateCalls.Load(), err)
 	}
 
 	// The model comes back: the next search translates, and that result is cached.
 	m.translateErr, m.translations = nil, map[string]string{"Hund": "dog"}
 	for range 2 {
-		if res, err = s.Search(context.Background(), "Hund", 5); err != nil || res.Translated != "dog" {
+		if res, err = s.Search(context.Background(), me(), "Hund", 5); err != nil || res.Translated != "dog" {
 			t.Fatalf("%+v %v", res, err)
 		}
 	}
@@ -86,7 +86,7 @@ func TestAnUnexpectedTranslatorErrorAlsoFallsBack(t *testing.T) {
 	if res, err := translatingService(
 		m,
 		config.Search{},
-	).Search(context.Background(), "Hund", 5); err != nil ||
+	).Search(context.Background(), me(), "Hund", 5); err != nil ||
 		res.Translated != "" {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -96,7 +96,7 @@ func TestSearchWithoutATranslatorIsUnchanged(t *testing.T) {
 	t.Parallel()
 	m := newMem()
 	m.translations = map[string]string{"Hund": "dog"}
-	res, err := searchService(m, config.Search{}).Search(context.Background(), "Hund", 5)
+	res, err := searchService(m, config.Search{}).Search(context.Background(), me(), "Hund", 5)
 	if err != nil || res.Translated != "" || m.translateCalls.Load() != 0 || m.embedded[0] != "Hund" {
 		t.Fatalf("%+v %v", res, err)
 	}
