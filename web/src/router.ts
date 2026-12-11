@@ -21,6 +21,12 @@ export const router = createRouter({
       meta: { title: 'Vorlagen-Gruppen' },
     },
     {
+      path: '/templates/compare/:a/:b',
+      name: 'templates-compare',
+      component: () => import('./views/TemplateCompareView.vue'),
+      meta: { title: 'Vorlagen vergleichen' },
+    },
+    {
       path: '/templates/duplicates',
       name: 'templates-duplicates',
       component: () => import('./views/TemplateDuplicatesView.vue'),

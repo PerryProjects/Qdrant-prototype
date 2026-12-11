@@ -7,6 +7,7 @@ import TemplateDrawer from '../components/TemplateDrawer.vue'
 import TemplatesNav from '../components/TemplatesNav.vue'
 import { templateDuplicates, type Template, type TemplateHit } from '../api'
 import { errorText, isAbort } from '../http'
+import { pct } from '../similarity'
 
 const PAGE = 20
 
@@ -38,7 +39,6 @@ async function load(more = false) {
 onMounted(() => load())
 onBeforeUnmount(() => controller?.abort())
 
-const num = (v: number) => v.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const dateFormat = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium' })
 const date = (iso?: string) => (iso ? dateFormat.format(new Date(iso)) : 'ohne Datum')
 </script>
@@ -49,7 +49,7 @@ const date = (iso?: string) => (iso ? dateFormat.format(new Date(iso)) : 'ohne D
   <section aria-labelledby="dups-title">
     <h1 id="dups-title" class="text-center text-2xl font-semibold tracking-tight sm:text-3xl">Doppelte Vorlagen</h1>
     <p class="muted mx-auto mt-2 max-w-2xl text-center text-pretty">
-      Mails, die sich in Inhalt und Aussehen fast gleichen (Ähnlichkeit ab 0,95): dieselbe Mail mehrfach im Crawl oder
+      Mails, die sich in Inhalt und Aussehen fast gleichen (ab 95 % ähnlich): dieselbe Mail mehrfach im Crawl oder
       Varianten davon. Die älteste steht vorn.
       <template v-if="groups"> {{ total.toLocaleString('de-DE') }} Gruppen.</template>
     </p>
@@ -71,13 +71,20 @@ const date = (iso?: string) => (iso ? dateFormat.format(new Date(iso)) : 'ohne D
       <li v-for="(g, gi) in groups ?? []" v-else :key="g[0]?.id ?? gi" class="card p-4">
         <p class="mb-3 text-sm">
           <span class="font-semibold">{{ g.length }} Vorlagen</span>
-          <span class="muted"> · {{ g[0]?.company }} · Ähnlichkeit bis {{ num(Math.max(...g.map((t) => t.score))) }}</span>
+          <span class="muted"> · {{ g[0]?.company }} · bis {{ pct(Math.max(...g.map((t) => t.score))) }} ähnlich</span>
         </p>
         <ul class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-          <li v-for="(t, i) in g" :key="t.id">
+          <li v-for="(t, i) in g" :key="t.id" class="flex flex-col gap-1">
             <TemplateCard :t="t" :index="i" compact @open="selected = t">
               <p class="muted mt-auto pt-1 text-xs">{{ date(t.published_at) }}</p>
             </TemplateCard>
+            <RouterLink
+              v-if="i > 0"
+              :to="{ name: 'templates-compare', params: { a: g[0]!.id, b: t.id } }"
+              class="flex min-h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-medium text-primary hover:bg-primary-50 dark:hover:bg-primary-400/10"
+            >
+              <i class="pi pi-arrow-right-arrow-left" aria-hidden="true" />Mit der ältesten vergleichen
+            </RouterLink>
           </li>
         </ul>
       </li>

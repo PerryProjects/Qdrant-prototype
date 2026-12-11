@@ -163,7 +163,7 @@ Vue 3 with PrimeVue 4 (styled mode, Aura preset with its own primary colour), Ta
 animations (switched off with `prefers-reduced-motion`). German UI, light and dark theme (system setting, switch in the
 header), a tab bar at the bottom on phones. The pages: search with a masonry grid and a lightbox ("similar images",
 "more / less like this"), e-mail templates (cards with the top of the screenshot, a side panel with the full
-screenshot, text, the most similar templates and a comparison with a marked one, a switch for searching by text only,
+screenshot, text and the most similar templates, a side-by-side comparison of two, a switch for searching by text only,
 and pages for the groups and the near-duplicates; <<templates>>), upload with drag and drop, paste, camera and
 real progress, library with infinite scroll, admin statistics, login. The routes are loaded on demand.
 
@@ -776,8 +776,12 @@ worse with the screenshots (0.077 to 0.067). The queries and the cut of the scre
 [[template-similarity]]
 Similarity::
 Two templates are compared by the mean of their text cosine (bge-m3) and their screenshot cosine (the image model, top
-of the screenshot); without a screenshot on either side the text cosine alone counts. The drawer of a template lists
-the 12 most similar ones with all three numbers and compares it with one marked template. "Similar" in the API is a
+of the screenshot); without a screenshot on either side the text cosine alone counts. The web app shows it as a
+percentage with a verbal band ("Fast gleich" from 95 %, "Sehr ähnlich" from 85 %, "Ähnlich" from 70 %, "Entfernt
+ähnlich" from 60 %), because a bare cosine misleads: two random e-mails of the library score 46 % in the median and
+60 % at the 99th percentile (200,000 random pairs). The drawer of a template lists the 12 most similar ones; "Vergleichen"
+opens both side by side (`/templates/compare/{a}/{b}`) with the three values, the full screenshots and the other
+similar templates to swap in. A duplicate group's members can be compared with its oldest one the same way. "Similar" in the API is a
 Qdrant search for each of the two vectors (at least 50 hits each); a template that only one search found gets its
 other cosine from a second query restricted to those IDs, then all are ranked by the mean.
 +

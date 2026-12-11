@@ -1,27 +1,13 @@
-<script lang="ts">
-import { ref } from 'vue'
-import type { Template } from '../api'
-
-// The template marked for a comparison; shared by all pages, so one can be marked in a group and compared in the search.
-const marked = ref<Template | null>(null)
-</script>
-
 <script setup lang="ts">
-import { computed, onBeforeUnmount, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useToast } from 'primevue/usetoast'
 import Button from 'primevue/button'
 import Drawer from 'primevue/drawer'
 import Skeleton from 'primevue/skeleton'
 import TemplateCard from './TemplateCard.vue'
-import {
-  compareTemplates,
-  getTemplate,
-  similarTemplates,
-  type TemplateDetail,
-  type TemplateHit,
-  type TemplateSimilarity,
-} from '../api'
+import { getTemplate, similarTemplates, type Template, type TemplateDetail, type TemplateHit } from '../api'
 import { errorText, isAbort } from '../http'
+import { pct, rating } from '../similarity'
 
 const model = defineModel<Template | null>({ required: true })
 const toast = useToast()
@@ -48,7 +34,6 @@ const detail = ref<TemplateDetail | null>(null)
 const detailError = ref('')
 const similar = ref<TemplateHit[] | null>(null)
 const similarError = ref('')
-const comparison = ref<TemplateSimilarity | null>(null)
 let controller: AbortController | null = null
 
 const root = ref<HTMLElement | null>(null)
@@ -69,30 +54,12 @@ watch(current, async (t) => {
 })
 onBeforeUnmount(() => controller?.abort())
 
-// The comparison with the marked template, when another one is shown.
-watch(
-  () => [current.value?.id, marked.value?.id],
-  async ([id, other]) => {
-    comparison.value = null
-    if (!id || !other || id === other) return
-    try {
-      comparison.value = await compareTemplates(id, other)
-    } catch (e) {
-      if (!isAbort(e)) toast.add({ severity: 'error', summary: 'Vergleich fehlgeschlagen', detail: errorText(e), life: 4000 })
-    }
-  },
-  { immediate: true },
-)
-
 const shown = computed<Template | TemplateDetail | null>(() => detail.value ?? current.value)
-const isMarked = computed(() => marked.value?.id === current.value?.id)
 
 function openSimilar(t: Template) {
   stack.value = [...stack.value, t]
 }
 
-const toggleMark = () => (marked.value = isMarked.value ? null : current.value)
-const forget = () => (marked.value = null)
 const back = () => (stack.value = stack.value.slice(0, -1))
 
 async function copyText() {
@@ -109,7 +76,6 @@ async function copyText() {
 
 const dateFormat = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium' })
 const date = (iso?: string) => (iso ? dateFormat.format(new Date(iso)) : '')
-const num = (v: number) => v.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 </script>
 
 <template>
@@ -126,47 +92,9 @@ const num = (v: number) => v.toLocaleString('de-DE', { minimumFractionDigits: 2,
         <p class="muted text-sm">
           {{ shown.company }}<span v-if="shown.published_at"> · {{ date(shown.published_at) }}</span>
         </p>
-        <Button
-          :label="isMarked ? 'Zum Vergleich gemerkt' : 'Zum Vergleich merken'"
-          :icon="isMarked ? 'pi pi-bookmark-fill' : 'pi pi-bookmark'"
-          size="small"
-          :severity="isMarked ? 'primary' : 'secondary'"
-          :outlined="!isMarked"
-          class="ml-auto"
-          @click="toggleMark"
-        />
       </div>
       <p v-if="shown.preheader" class="-mt-3 text-sm">{{ shown.preheader }}</p>
 
-      <section
-        v-if="marked && !isMarked"
-        class="rounded-xl border border-primary-200 bg-primary-50/60 p-4 dark:border-primary-400/30 dark:bg-primary-400/10"
-        aria-labelledby="cmp-title"
-      >
-        <div class="flex items-start gap-3">
-          <div class="min-w-0 flex-1">
-            <h3 id="cmp-title" class="text-sm font-semibold">Vergleich mit der gemerkten Vorlage</h3>
-            <p class="muted truncate text-sm">{{ marked.company }} · {{ marked.subject }}</p>
-          </div>
-          <Button icon="pi pi-times" text rounded size="small" aria-label="Gemerkte Vorlage vergessen" @click="forget" />
-        </div>
-        <dl v-if="comparison" class="mt-3 grid grid-cols-3 gap-2 text-center">
-          <div class="rounded-lg bg-white p-2 dark:bg-surface-900">
-            <dt class="muted text-xs">Gesamt</dt>
-            <dd class="text-lg font-semibold">{{ num(comparison.score) }}</dd>
-          </div>
-          <div class="rounded-lg bg-white p-2 dark:bg-surface-900">
-            <dt class="muted text-xs">Inhalt</dt>
-            <dd class="text-lg font-semibold">{{ num(comparison.text) }}</dd>
-          </div>
-          <div class="rounded-lg bg-white p-2 dark:bg-surface-900">
-            <dt class="muted text-xs">Aussehen</dt>
-            <dd class="text-lg font-semibold">{{ comparison.image === undefined ? '–' : num(comparison.image) }}</dd>
-          </div>
-        </dl>
-        <Skeleton v-else height="4rem" class="mt-3" />
-        <Button label="Gemerkte öffnen" icon="pi pi-external-link" size="small" text class="mt-2" @click="openSimilar(marked)" />
-      </section>
 
       <div v-if="shown.categories.length || shown.tags.length" class="flex flex-wrap gap-1.5">
         <span
@@ -218,8 +146,8 @@ const num = (v: number) => v.toLocaleString('de-DE', { minimumFractionDigits: 2,
       <section aria-labelledby="similar-title">
         <h3 id="similar-title" class="font-semibold">Ähnliche Vorlagen</h3>
         <p class="muted mb-3 text-xs">
-          Ähnlichkeit = Mittel aus Inhalt (Text) und Aussehen (oberer Teil des Screenshots), 1 = gleich. Richtwerte aus
-          der Bibliothek: ab 0,95 meist dieselbe Mail oder eine Variante davon, ab 0,85 oft dieselbe Marke und Machart.
+          Mittel aus Inhalt (Text) und Aussehen (oberer Teil des Screenshots). Zwei beliebige Mails kommen auf etwa 46 %.
+          „Vergleichen“ zeigt beide nebeneinander.
         </p>
         <p v-if="similarError" class="text-sm text-red-600 dark:text-red-300" role="alert">{{ similarError }}</p>
         <div v-else-if="!similar" class="grid grid-cols-2 gap-3 sm:grid-cols-3" aria-hidden="true">
@@ -227,17 +155,19 @@ const num = (v: number) => v.toLocaleString('de-DE', { minimumFractionDigits: 2,
         </div>
         <p v-else-if="!similar.length" class="muted text-sm">Keine ähnlichen Vorlagen gefunden.</p>
         <ul v-else class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <li v-for="(s, i) in similar" :key="s.id">
+          <li v-for="(s, i) in similar" :key="s.id" class="flex flex-col gap-1">
             <TemplateCard :t="s" :index="i" compact @open="openSimilar(s)">
-              <p v-if="s.similarity" class="mt-auto pt-1 text-xs">
-                <span class="font-semibold">{{ num(s.similarity.score) }}</span>
-                <span class="muted">
-                  · Inhalt {{ num(s.similarity.text) }}<template v-if="s.similarity.image !== undefined">
-                    · Aussehen {{ num(s.similarity.image) }}</template
-                  >
-                </span>
+              <p v-if="s.similarity" class="mt-auto flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                <span class="font-semibold">{{ pct(s.similarity.score) }}</span>
+                <span class="rounded-full px-2 py-0.5" :class="rating(s.similarity.score).tone">{{ rating(s.similarity.score).label }}</span>
               </p>
             </TemplateCard>
+            <RouterLink
+              :to="{ name: 'templates-compare', params: { a: current!.id, b: s.id } }"
+              class="flex min-h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-medium text-primary hover:bg-primary-50 dark:hover:bg-primary-400/10"
+            >
+              <i class="pi pi-arrow-right-arrow-left" aria-hidden="true" />Vergleichen
+            </RouterLink>
           </li>
         </ul>
       </section>
