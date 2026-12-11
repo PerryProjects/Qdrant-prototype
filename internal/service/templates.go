@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
+	"image"
 	"math"
 	"slices"
 	"strings"
@@ -27,6 +29,13 @@ type (
 		SearchTemplates(ctx context.Context, q qdrant.TemplateQuery) ([]domain.VectorHit, error)
 		TemplatePoints(ctx context.Context, ids []string) (map[string]domain.TemplatePoint, error)
 		TemplateNeighbours(ctx context.Context, src domain.TemplatePoint, depth int) ([]domain.TemplateMatch, error)
+		RecommendTemplates(
+			ctx context.Context,
+			examples []string,
+			textModel, imageModel string,
+			limit int,
+		) ([]domain.VectorHit, error)
+		TemplateFacets(ctx context.Context, textModel string) (domain.TemplateFacets, error)
 	}
 	// TemplateLookup loads templates for search hits.
 	TemplateLookup interface {
@@ -47,7 +56,9 @@ type TemplateDeps struct {
 	Blobs     Presigner
 	// Images embeds the query for the screenshot vectors (translation, cache and model check of the image search).
 	Images *Search
-	Log    *zap.SugaredLogger
+	// ImageEmbedder embeds an uploaded picture for a search by image.
+	ImageEmbedder ImageEmbedder
+	Log           *zap.SugaredLogger
 }
 
 // Templates implements the search in the shared e-mail template library.
@@ -70,6 +81,8 @@ type TemplateHit struct {
 	Score         float32
 	// Similarity to the template the list is about (similar templates only).
 	Similarity *domain.TemplateMatch
+	// Variants is how many near-duplicates of the template a search left out (shown once, as the best ranked).
+	Variants int
 }
 
 // TemplateResult is the answer to a template search.
@@ -82,7 +95,13 @@ type TemplateResult struct {
 
 // Search finds the templates that best match the query (German or English). With visual the screenshots are searched
 // too ("dark design with a big product photo"), and both rankings are fused.
-func (t *Templates) Search(ctx context.Context, query string, limit int, visual bool) (TemplateResult, error) {
+func (t *Templates) Search(
+	ctx context.Context,
+	query string,
+	limit int,
+	visual bool,
+	filter domain.TemplateFilter,
+) (TemplateResult, error) {
 	query = strings.TrimSpace(query)
 	switch {
 	case query == "":
@@ -114,7 +133,9 @@ func (t *Templates) Search(ctx context.Context, query string, limit int, visual 
 			domain.KindUnavailable, "model_changed", "the text model changed; restart the service and re-index",
 		)
 	}
-	q := qdrant.TemplateQuery{Text: docs.Items[0].Vector, TextModel: t.DocModel, Limit: limit}
+	q := qdrant.TemplateQuery{
+		Text: docs.Items[0].Vector, TextModel: t.DocModel, Limit: limit * collapseDepth, Filter: filter,
+	}
 	if visual {
 		prepared, _, perr := t.Images.embedQuery(ctx, query)
 		if perr != nil {
@@ -122,14 +143,7 @@ func (t *Templates) Search(ctx context.Context, query string, limit int, visual 
 		}
 		q.Image, q.ImageModel = prepared.embedding.Vector, t.Images.Model
 	}
-	found, err := t.Vectors.SearchTemplates(ctx, q)
-	if err != nil {
-		t.Log.Errorw("template search failed", "err", err)
-		return TemplateResult{}, domain.NewError(
-			domain.KindUnavailable, "search_unavailable", "the vector search is unavailable",
-		).Wrap(err)
-	}
-	hits, err := t.hits(ctx, found)
+	hits, err := t.search(ctx, q, limit)
 	if err != nil {
 		return TemplateResult{}, err
 	}
@@ -372,4 +386,147 @@ func (t *Templates) toHits(
 		out[i] = TemplateHit{Template: tpl, ScreenshotURL: url, Score: score(tpl)}
 	}
 	return out, nil
+}
+
+// collapseDepth: a search asks for this many times the result, so that enough remain once near-duplicates are folded.
+const collapseDepth = 2
+
+// search runs a template query and folds near-duplicates (the same e-mail or a variant of it) into their best ranked
+// one, up to limit hits.
+func (t *Templates) search(ctx context.Context, q qdrant.TemplateQuery, limit int) ([]TemplateHit, error) {
+	found, err := t.Vectors.SearchTemplates(ctx, q)
+	if err != nil {
+		t.Log.Errorw("template search failed", "err", err)
+		return nil, errVectors(err)
+	}
+	hits, err := t.hits(ctx, found)
+	if err != nil {
+		return nil, err
+	}
+	return collapse(hits, limit, nil), nil
+}
+
+// collapse keeps the first hit of each near-duplicate group (counting the others as its Variants), drops hits whose
+// group is in skip and returns at most limit.
+func collapse(hits []TemplateHit, limit int, skip map[uuid.UUID]bool) []TemplateHit {
+	out := make([]TemplateHit, 0, min(limit, len(hits)))
+	first := map[uuid.UUID]int{}
+	for _, h := range hits {
+		key := h.Template.DuplicateGroup
+		if key == uuid.Nil {
+			key = h.Template.ID
+		}
+		if skip[key] {
+			continue
+		}
+		if i, seen := first[key]; seen {
+			out[i].Variants++
+			continue
+		}
+		if len(out) == limit {
+			continue // keep counting the variants of the hits already in
+		}
+		first[key] = len(out)
+		out = append(out, h)
+	}
+	return out
+}
+
+// SearchByImage finds the templates whose screenshot looks like the picture (a screenshot of an e-mail or any image).
+// A screenshot taller than wide is cut to its top square, as the templates were indexed.
+func (t *Templates) SearchByImage(
+	ctx context.Context,
+	picture []byte,
+	limit int,
+	filter domain.TemplateFilter,
+) (TemplateResult, error) {
+	if limit < 1 || limit > MaxHits {
+		return TemplateResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "limit must be between 1 and 50")
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(picture))
+	if err != nil {
+		return TemplateResult{}, domain.NewError(domain.KindUnsupported, "unsupported_media_type",
+			"the picture must be a PNG, JPEG or GIF image")
+	}
+	if cfg.Height*tallRatioDen > cfg.Width*tallRatioNum {
+		if picture, err = TopOfScreenshot(picture); err != nil {
+			return TemplateResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "the picture is damaged")
+		}
+	}
+	emb, err := t.ImageEmbedder.EmbedImages(ctx, [][]byte{picture})
+	if err == nil && emb.Items[0].Err != nil {
+		err = emb.Items[0].Err
+	}
+	switch {
+	case errors.Is(err, domain.ErrPermanent):
+		return TemplateResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "the picture could not be read")
+	case err != nil:
+		t.Log.Errorw("picture embedding failed", "err", err)
+		return TemplateResult{}, domain.NewError(
+			domain.KindUnavailable, "embedding_unavailable", "the embedding service is unavailable",
+		).Wrap(err)
+	case emb.Model != t.Images.Model:
+		return TemplateResult{}, domain.NewError(
+			domain.KindUnavailable, "model_changed", "the image model changed; restart the service and re-index",
+		)
+	}
+	hits, err := t.search(ctx, qdrant.TemplateQuery{
+		Image: emb.Items[0].Vector, ImageModel: t.Images.Model, Limit: limit * collapseDepth, Filter: filter,
+	}, limit)
+	if err != nil {
+		return TemplateResult{}, err
+	}
+	return TemplateResult{Visual: true, Hits: hits}, nil
+}
+
+// A picture is a screenshot to cut when it is more than tallRatioNum/tallRatioDen times as tall as wide.
+const (
+	tallRatioNum = 4
+	tallRatioDen = 3
+)
+
+// Facets returns the values the filters offer.
+func (t *Templates) Facets(ctx context.Context) (domain.TemplateFacets, error) {
+	f, err := t.Vectors.TemplateFacets(ctx, t.DocModel)
+	if err != nil {
+		t.Log.Errorw("template facets failed", "err", err)
+		return f, errVectors(err)
+	}
+	return f, nil
+}
+
+// Recommend returns templates like the examples (each example counts on its own), without the examples and without
+// near-duplicates of them, near-duplicates folded.
+func (t *Templates) Recommend(ctx context.Context, examples []uuid.UUID, limit int) ([]TemplateHit, error) {
+	if len(examples) == 0 {
+		return []TemplateHit{}, nil
+	}
+	rows, err := t.Templates.GetMany(ctx, examples)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(rows))
+	skip := map[uuid.UUID]bool{}
+	for id, r := range rows {
+		skip[id] = true
+		if r.Status == domain.StatusIndexed { // only indexed templates have vectors; Qdrant refuses others
+			ids = append(ids, id.String())
+		}
+		if r.DuplicateGroup != uuid.Nil {
+			skip[r.DuplicateGroup] = true
+		}
+	}
+	if len(ids) == 0 {
+		return []TemplateHit{}, nil
+	}
+	found, err := t.Vectors.RecommendTemplates(ctx, ids, t.DocModel, t.Images.Model, limit*collapseDepth)
+	if err != nil {
+		t.Log.Errorw("template recommendation failed", "err", err)
+		return nil, errVectors(err)
+	}
+	hits, err := t.hits(ctx, found)
+	if err != nil {
+		return nil, err
+	}
+	return collapse(hits, limit, skip), nil
 }

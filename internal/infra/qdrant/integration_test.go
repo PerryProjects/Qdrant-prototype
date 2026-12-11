@@ -167,6 +167,61 @@ func TestTemplatesAgainstRealQdrant(t *testing.T) {
 	}
 
 	checkTemplateNeighbours(ctx, t, c, ids)
+	checkTemplateFilters(ctx, t, c, ids)
+}
+
+// checkTemplateFilters checks the filter fields, facets and recommendations on the collection that
+// TestTemplatesAgainstRealQdrant filled.
+func checkTemplateFilters(ctx context.Context, t *testing.T, c *qdrant.Client, ids []string) {
+	t.Helper()
+	err := c.SetTemplatePayloads(ctx, []domain.TemplatePoint{
+		{
+			ID:         ids[0],
+			TextModel:  "t",
+			ImageModel: "i",
+			Company:    "Shop",
+			Categories: []string{"Mode", "Sale"},
+			Year:       2024,
+		},
+		{ID: ids[1], TextModel: "t", ImageModel: "i", Company: "Shop", Categories: []string{"Mode"}, Year: 2022},
+		{ID: ids[2], TextModel: "t", ImageModel: "i", Company: "Other"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := func(f domain.TemplateFilter) []domain.VectorHit {
+		t.Helper()
+		hits, serr := c.SearchTemplates(ctx, qdrant.TemplateQuery{
+			Text: []float32{1, 0, 0}, TextModel: "t", Image: []float32{1, 0}, ImageModel: "i", Limit: 5, Filter: f,
+		})
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		return hits
+	}
+	if hits := search(
+		domain.TemplateFilter{Categories: []string{"Mode", "Sale"}},
+	); len(hits) != 1 ||
+		hits[0].ID != ids[0] {
+		t.Fatalf("all categories must match: %+v", hits)
+	}
+	if hits := search(domain.TemplateFilter{Company: "Shop", YearTo: 2023}); len(hits) != 1 || hits[0].ID != ids[1] {
+		t.Fatalf("sender and year: %+v", hits)
+	}
+	if hits, serr := c.SearchTemplates(ctx, qdrant.TemplateQuery{
+		Image: []float32{1, 0}, ImageModel: "i", Limit: 5,
+	}); serr != nil || len(hits) != 2 || hits[0].ID != ids[1] {
+		t.Fatalf("by screenshot only (ids[2] has none): %+v %v", hits, serr)
+	}
+	f, err := c.TemplateFacets(ctx, "t")
+	if err != nil || len(f.Categories) != 2 || f.Categories[0] != (domain.FacetValue{Value: "Mode", Count: 2}) ||
+		len(f.Companies) != 2 || len(f.Years) != 2 || f.Years[0].Value != "2024" {
+		t.Fatalf("facets: %+v %v", f, err)
+	}
+	rec, err := c.RecommendTemplates(ctx, []string{ids[0]}, "t", "i", 5)
+	if err != nil || len(rec) != 2 || rec[0].ID == ids[0] || rec[1].ID == ids[0] {
+		t.Fatalf("recommendations leave out the example: %+v %v", rec, err)
+	}
 }
 
 // checkTemplateNeighbours checks the vector reads of the template collection that TestTemplatesAgainstRealQdrant

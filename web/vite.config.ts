@@ -34,6 +34,8 @@ const STYLED = [
   'primevue/skeleton/style',
   'primevue/drawer/style',
   'primevue/toggleswitch/style',
+  'primevue/popover/style',
+  'primevue/select/style',
 ]
 
 function primevueThemeCss(): Plugin {

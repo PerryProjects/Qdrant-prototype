@@ -5,6 +5,7 @@ import Button from 'primevue/button'
 import Drawer from 'primevue/drawer'
 import Skeleton from 'primevue/skeleton'
 import TemplateCard from './TemplateCard.vue'
+import BoardButtons from './BoardButtons.vue'
 import { getTemplate, similarTemplates, type Template, type TemplateDetail, type TemplateHit } from '../api'
 import { errorText, isAbort } from '../http'
 import { pct, rating } from '../similarity'
@@ -92,6 +93,7 @@ const date = (iso?: string) => (iso ? dateFormat.format(new Date(iso)) : '')
         <p class="muted text-sm">
           {{ shown.company }}<span v-if="shown.published_at"> · {{ date(shown.published_at) }}</span>
         </p>
+        <BoardButtons kind="template" :id="shown.id" class="ml-auto" />
       </div>
       <p v-if="shown.preheader" class="-mt-3 text-sm">{{ shown.preheader }}</p>
 
@@ -156,7 +158,7 @@ const date = (iso?: string) => (iso ? dateFormat.format(new Date(iso)) : '')
         <p v-else-if="!similar.length" class="muted text-sm">Keine ähnlichen Vorlagen gefunden.</p>
         <ul v-else class="grid grid-cols-2 gap-3 sm:grid-cols-3">
           <li v-for="(s, i) in similar" :key="s.id" class="flex flex-col gap-1">
-            <TemplateCard :t="s" :index="i" compact @open="openSimilar(s)">
+            <TemplateCard :t="s" :index="i" compact :actions="false" @open="openSimilar(s)">
               <p v-if="s.similarity" class="mt-auto flex flex-wrap items-center gap-1.5 pt-1 text-xs">
                 <span class="font-semibold">{{ pct(s.similarity.score) }}</span>
                 <span class="rounded-full px-2 py-0.5" :class="rating(s.similarity.score).tone">{{ rating(s.similarity.score).label }}</span>

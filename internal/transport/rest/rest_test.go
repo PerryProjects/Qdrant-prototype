@@ -831,7 +831,7 @@ func TestSecurityHeaders(t *testing.T) {
 	h := newHarness(t)
 	hd := h.do("GET", "/healthz", nil, nil).Header()
 	csp := hd.Get("Content-Security-Policy")
-	for _, want := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "img-src 'self' data: http://localhost:9000"} {
+	for _, want := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "img-src 'self' data: blob: http://localhost:9000"} {
 		if !strings.Contains(csp, want) {
 			t.Errorf("CSP lacks %q: %s", want, csp)
 		}

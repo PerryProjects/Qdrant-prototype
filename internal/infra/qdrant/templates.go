@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
@@ -17,16 +18,62 @@ const (
 	vectorImage       = "image"
 	payloadTextModel  = "text_model"
 	payloadImageModel = "image_model"
+	payloadCompany    = "company"
+	payloadCategories = "categories"
+	payloadYear       = "year"
 )
 
-// TemplateQuery is a template search: the query embedded by the text model and, for a search that also looks at the
-// screenshots, by the image model (nil = text only).
+// TemplateQuery is a template search: the query embedded by the text model (nil = by screenshot only) and, for a
+// search that also looks at the screenshots, by the image model (nil = text only).
 type TemplateQuery struct {
 	Text       []float32
 	TextModel  string
 	Image      []float32
 	ImageModel string
 	Limit      int
+	Filter     domain.TemplateFilter
+}
+
+// templateFilter restricts a search leg to the vectors of a model and to the filter's fields.
+func templateFilter(modelKey, model string, f domain.TemplateFilter) map[string]any {
+	pairs := []string{modelKey, model}
+	for _, c := range f.Categories {
+		pairs = append(pairs, payloadCategories, c)
+	}
+	if f.Company != "" {
+		pairs = append(pairs, payloadCompany, f.Company)
+	}
+	out := matching(pairs...)
+	if f.YearFrom > 0 || f.YearTo > 0 {
+		r := map[string]any{}
+		if f.YearFrom > 0 {
+			r["gte"] = f.YearFrom
+		}
+		if f.YearTo > 0 {
+			r["lte"] = f.YearTo
+		}
+		out["must"] = append(out["must"].([]map[string]any), //nolint:forcetypeassert,errcheck // built by matching
+			map[string]any{fieldKey: payloadYear, "range": r})
+	}
+	return out
+}
+
+func templatePayload(p domain.TemplatePoint) map[string]any {
+	out := map[string]any{
+		payloadTextModel: p.TextModel, payloadImageModel: p.ImageModel, payloadCompany: p.Company,
+		payloadCategories: nonNilStrings(p.Categories),
+	}
+	if p.Year > 0 {
+		out[payloadYear] = p.Year
+	}
+	return out
+}
+
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 // EnsureTemplateCollection creates the template collection with its two named vectors, or checks their sizes.
@@ -67,10 +114,15 @@ func (c *Client) EnsureTemplateCollection(ctx context.Context, textDim, imageDim
 	default:
 		return err
 	}
-	if err = c.createIndex(ctx, payloadTextModel, "keyword"); err != nil {
-		return err
+	for field, schema := range map[string]string{
+		payloadTextModel: schemaKeyword, payloadImageModel: schemaKeyword, payloadCompany: schemaKeyword,
+		payloadCategories: schemaKeyword, payloadYear: "integer",
+	} {
+		if err = c.createIndex(ctx, field, schema); err != nil {
+			return err
+		}
 	}
-	return c.createIndex(ctx, payloadImageModel, "keyword")
+	return nil
 }
 
 // UpsertTemplates stores the vectors of the templates. A point without an image vector is stored with its text vector
@@ -85,28 +137,33 @@ func (c *Client) UpsertTemplates(ctx context.Context, points []domain.TemplatePo
 		if p.Image != nil {
 			vectors[vectorImage] = p.Image
 		}
-		pts[i] = map[string]any{
-			"id": p.ID, "vector": vectors,
-			"payload": map[string]any{payloadTextModel: p.TextModel, payloadImageModel: p.ImageModel},
-		}
+		pts[i] = map[string]any{"id": p.ID, "vector": vectors, fieldPayload: templatePayload(p)}
 	}
-	return c.do(ctx, http.MethodPut, c.path("/points?wait=true"), map[string]any{"points": pts}, nil)
+	return c.do(ctx, http.MethodPut, c.path("/points?wait=true"), map[string]any{fieldPoints: pts}, nil)
 }
 
 // SearchTemplates finds templates by text, or by text and screenshot: then both lists are merged by reciprocal rank
 // fusion, so the score of a hit is a fused rank score, not a cosine.
 func (c *Client) SearchTemplates(ctx context.Context, q TemplateQuery) ([]domain.VectorHit, error) {
 	text := queryRequest{
-		Query: q.Text, Using: vectorText, Limit: q.Limit, Filter: matching(payloadTextModel, q.TextModel),
+		Query:  q.Text,
+		Using:  vectorText,
+		Limit:  q.Limit,
+		Filter: templateFilter(payloadTextModel, q.TextModel, q.Filter),
 	}
-	if q.Image == nil {
+	image := queryRequest{
+		Query: q.Image, Using: vectorImage, Limit: q.Limit,
+		Filter: templateFilter(payloadImageModel, q.ImageModel, q.Filter),
+	}
+	switch {
+	case q.Image == nil:
 		return c.run(ctx, text)
+	case q.Text == nil:
+		return c.run(ctx, image)
 	}
 	// Each list is longer than the result, so that an e-mail ranked well by only one of them can still make it.
 	text.Limit = max(q.Limit*fusionDepth, minFusionDepth)
-	image := queryRequest{
-		Query: q.Image, Using: vectorImage, Limit: text.Limit, Filter: matching(payloadImageModel, q.ImageModel),
-	}
+	image.Limit = text.Limit
 	return c.run(ctx, queryRequest{
 		Prefetch: []queryRequest{text, image}, Query: map[string]any{"fusion": "rrf"}, Limit: q.Limit,
 	})
@@ -242,3 +299,88 @@ func (c *Client) score(ctx context.Context, leg neighbourLeg, filter map[string]
 }
 
 const scrollPage = 256
+
+// RecommendTemplates returns the templates closest to any of the examples (Qdrant's recommend query, strategy
+// best_score, so that every example counts on its own instead of their average), by text and by screenshot, fused by
+// reciprocal rank fusion, without the examples themselves.
+func (c *Client) RecommendTemplates(
+	ctx context.Context,
+	examples []string,
+	textModel, imageModel string,
+	limit int,
+) ([]domain.VectorHit, error) {
+	q := map[string]any{"recommend": map[string]any{"positive": examples, "strategy": "best_score"}}
+	leg := func(using, modelKey, model string) queryRequest {
+		f := matching(modelKey, model)
+		f["must_not"] = []map[string]any{hasID(examples...)}
+		return queryRequest{Query: q, Using: using, Limit: max(limit*fusionDepth, minFusionDepth), Filter: f}
+	}
+	return c.run(ctx, queryRequest{
+		Prefetch: []queryRequest{
+			leg(vectorText, payloadTextModel, textModel), leg(vectorImage, payloadImageModel, imageModel),
+		},
+		Query: map[string]any{"fusion": "rrf"}, Limit: limit,
+	})
+}
+
+// SetTemplatePayloads replaces the payload (models and filter fields) of existing points; their vectors stay.
+func (c *Client) SetTemplatePayloads(ctx context.Context, points []domain.TemplatePoint) error {
+	for start := 0; start < len(points); start += payloadBatch {
+		ops := make([]map[string]any, 0, payloadBatch)
+		for _, p := range points[start:min(start+payloadBatch, len(points))] {
+			ops = append(ops, map[string]any{"overwrite_payload": map[string]any{
+				fieldPayload: templatePayload(p), fieldPoints: []string{p.ID},
+			}})
+		}
+		err := c.do(ctx, http.MethodPost, c.path("/points/batch?wait=true"), map[string]any{"operations": ops}, nil)
+		if err != nil {
+			return fmt.Errorf("setting template payloads: %w", err)
+		}
+	}
+	return nil
+}
+
+const payloadBatch = 500
+
+// TemplateFacets returns the most frequent values of the filter fields among the templates of the text model.
+func (c *Client) TemplateFacets(ctx context.Context, textModel string) (domain.TemplateFacets, error) {
+	facet := func(key string, limit int) ([]domain.FacetValue, error) {
+		var resp struct {
+			Result struct {
+				Hits []struct {
+					Value any `json:"value"`
+					Count int `json:"count"`
+				} `json:"hits"`
+			} `json:"result"`
+		}
+		req := map[string]any{fieldKey: key, "limit": limit, "filter": matching(payloadTextModel, textModel)}
+		if err := c.do(ctx, http.MethodPost, c.path("/facet"), req, &resp); err != nil {
+			return nil, err
+		}
+		out := make([]domain.FacetValue, 0, len(resp.Result.Hits))
+		for _, h := range resp.Result.Hits {
+			out = append(out, domain.FacetValue{Value: fmt.Sprint(h.Value), Count: h.Count})
+		}
+		return out, nil
+	}
+	var f domain.TemplateFacets
+	var err error
+	if f.Categories, err = facet(payloadCategories, facetCategories); err != nil {
+		return f, err
+	}
+	if f.Companies, err = facet(payloadCompany, facetCompanies); err != nil {
+		return f, err
+	}
+	if f.Years, err = facet(payloadYear, facetYears); err != nil {
+		return f, err
+	}
+	slices.SortFunc(f.Years, func(a, b domain.FacetValue) int { return strings.Compare(b.Value, a.Value) })
+	f.Companies = slices.DeleteFunc(f.Companies, func(v domain.FacetValue) bool { return v.Value == "" })
+	return f, nil
+}
+
+const (
+	facetCategories = 300
+	facetCompanies  = 1000 // every sender with a handful of e-mails; the library has about 4,400
+	facetYears      = 50
+)

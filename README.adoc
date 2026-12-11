@@ -164,7 +164,8 @@ animations (switched off with `prefers-reduced-motion`). German UI, light and da
 header), a tab bar at the bottom on phones. The pages: search with a masonry grid and a lightbox ("similar images",
 "more / less like this"), e-mail templates (cards with the top of the screenshot, a side panel with the full
 screenshot, text and the most similar templates, a side-by-side comparison of two, a switch for searching by text only,
-and pages for the groups and the near-duplicates; <<templates>>), upload with drag and drop, paste, camera and
+filters for category, sender and year, search by an uploaded or pasted screenshot, and pages for the groups and the
+near-duplicates; <<templates>>), boards with live suggestions (<<boards>>), upload with drag and drop, paste, camera and
 real progress, library with infinite scroll, admin statistics, login. The routes are loaded on demand.
 
 The server sends `style-src 'self'`, which blocks the `<style>` tags PrimeVue normally adds at runtime. So the theme and
@@ -251,9 +252,17 @@ Errors always look like `{"error":{"code":"…","message":"…"}}`. Protected ro
 | user
 | image to image: the nearest images (Qdrant recommend), without the image itself; only `search.similar_min_score` applies, see <<Result cut-offs>>; 404 until the image is indexed
 
-| `GET /api/v1/templates/search?q=&limit=&visual=`
+| `GET /api/v1/templates/search?q=&limit=&visual=&category=&company=&year_from=&year_to=`
 | user
-| e-mail templates of the shared library that match the text (German or English), by text and screenshot (`visual=false`: by text only). Each hit has the subject, preheader, company, summary, categories, tags, a screenshot URL and the first 600 characters of the text, see <<templates>>
+| e-mail templates of the shared library that match the text (German or English), by text and screenshot (`visual=false`: by text only). Each hit has the subject, preheader, company, summary, categories, tags, a screenshot URL and the first 600 characters of the text, see <<templates>>. Filters: `category` (repeatable, all must match), `company` (exact), `year_from`/`year_to`. Near-duplicates (`templates analyse`) are folded into their best-ranked member, whose `variants` counts the others
+
+| `POST /api/v1/templates/search/image?limit=&category=&…` (multipart `file`)
+| user
+| templates whose screenshot looks like the picture; a picture more than 4:3 tall is cut to its top square like the indexed screenshots. Same filters and folding
+
+| `GET /api/v1/templates/facets`
+| user
+| the filter values with counts: all categories, the 1,000 most frequent senders, the years (Qdrant facets)
 
 | `GET /api/v1/templates/{id}`
 | user
@@ -274,6 +283,18 @@ Errors always look like `{"error":{"code":"…","message":"…"}}`. Protected ro
 | `GET /api/v1/templates/duplicates?limit=&offset=`
 | user
 | near-duplicate templates of the last `templates analyse`, in groups (largest first, each oldest first)
+
+| `GET/POST /api/v1/boards`, `GET/PATCH/DELETE /api/v1/boards/{id}`
+| user
+| the user's boards (the favourites board is created on first use and can neither be renamed nor deleted); `PATCH` renames and shares (`{"name":…, "shared":true}`); `GET` of a shared board works for every signed-in user, see <<boards>>
+
+| `PUT/DELETE /api/v1/boards/{id}/items/{template\|image}/{item}`
+| user (owner)
+| put a template or one of your own images on the board, or take it off
+
+| `GET /api/v1/boards/{id}/suggestions`, `GET /api/v1/boards/{id}/suggestions/stream`
+| user
+| templates and (your own) images like the ones on the board; `/stream` is server-sent events: `event: suggestions` now and after every change of the board, `deleted` when it is gone; it ends when the access token expires
 
 | `GET /api/v1/admin/stats`, `POST /api/v1/admin/reindex?scope=unindexed\|all`
 | admin
@@ -809,9 +830,55 @@ Payment · Order · Confirmation"); some topics come twice (two "Fashion · E-co
 one group can be mostly one brand when a sender has many e-mails in one style. The number of groups is a choice, not
 a measured optimum.
 
+Filters::
+Every template point carries `company`, `categories` and `year` in its Qdrant payload (keyword and integer indexes),
+so both search legs filter inside the vector search instead of afterwards. `templates index` writes these fields for all
+templates at the end of each run (18,742 in about a minute), so a re-import or the first run after an upgrade needs no
+new vectors. Searches ask Qdrant for twice the page and fold the members of a near-duplicate group.
+
 Not settled::
 The e-mails belong to the brands that sent them, and the crawl comes from a commercial gallery. Whether they may be
 stored and shown to users (beyond inspiration) is a legal question this project does not answer.
+
+[[boards]]
+== Boards and suggestions
+
+Every user has a favourites board (the star on a template card, in the template drawer, on an image and in the
+lightbox) and any number of named boards (the bookmark menu next to the star). The owner can share a board: every
+signed-in user who has its link can then see it, including the owner's images on it. This is a deliberate exception to
+"every user sees only their own images"; only the owner changes a board. At most 100 boards per user and 500 items per
+board.
+
+Suggestions are Qdrant recommend queries with the `best_score` strategy over the 32 newest items of the board: every
+item counts on its own (with `average_vector` a board of two different themes would get suggestions from between
+them). Templates are recommended by text and by screenshot, fused by RRF, without the board's items and their
+near-duplicates. Images come from the viewer's own library (also on someone else's shared board), above
+`search.similar_min_score`. The image "similar" search uses the same strategy now; with one example it gives the same
+result as before.
+
+The board page keeps a server-sent-event stream open (`fetch`, because `EventSource` cannot send the bearer token).
+Each change of the board sends new suggestions; the page then also reloads the board, so a change in another tab shows
+up too. The server clears its write timeout for the stream, sends a comment every 25 s for proxies, ends it when the
+access token expires (the page reconnects with a new one) and when it shuts down. Changes are announced in the
+process: with several API replicas a change reaches only the streams on the same replica (the upgrade path is Postgres
+`LISTEN/NOTIFY`).
+
+[[mcp]]
+== MCP server
+
+`imgsearch mcp` serves the template library to AI assistants (Claude Desktop, Claude Code and other Model Context
+Protocol clients) over stdin/stdout, built with the official Go SDK (`github.com/modelcontextprotocol/go-sdk`). It
+needs the same configuration as `templates index` (Postgres, S3, Qdrant, sidecar). Tools: `search_templates` (with
+the filters), `get_template` (full text and the top of the screenshot as an image), `similar_templates`,
+`compare_templates` (percent and a verdict), `list_template_groups` and `template_filters`. The users' images are not
+offered: they are private and the server has no user. With the Compose stack running, a client can start it inside
+the API container:
+
+[source,json]
+----
+{ "mcpServers": { "email-templates": {
+    "command": "docker", "args": ["exec", "-i", "image-search-api-1", "imgsearch", "mcp"] } } }
+----
 
 == Sidecar
 
@@ -971,4 +1038,7 @@ From the same review, not fixed yet:
   the recipient's name in a greeting.
 * No password reset, e-mail verification, user management API/UI or account lockout. Rate limiting is per IP with a
   fixed window (a burst of up to 2× at the window edge). HS256 with one secret and no key rotation.
+* Board changes reach the suggestion streams of the same API replica only (see <<boards>>).
+* A board's suggestions can contain a variant of one of its items that is just below the near-duplicate threshold
+  (same subject, slightly different e-mail).
 * There is no CORS and no compression (the ingress should do that).

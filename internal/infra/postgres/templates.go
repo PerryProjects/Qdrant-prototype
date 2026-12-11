@@ -137,10 +137,10 @@ func (r *TemplateRepo) Get(ctx context.Context, id uuid.UUID) (domain.EmailTempl
 	return templateToDomain(m), nil
 }
 
-// ForAnalysis returns the ID, categories and publication date of every indexed template.
+// ForAnalysis returns the ID, sender, categories, publication date and models of every indexed template.
 func (r *TemplateRepo) ForAnalysis(ctx context.Context) ([]domain.EmailTemplate, error) {
 	t := r.q.EmailTemplate
-	ms, err := t.WithContext(ctx).Select(t.ID, t.Categories, t.PublishedAt).
+	ms, err := t.WithContext(ctx).Select(t.ID, t.Company, t.Categories, t.PublishedAt, t.TextModel, t.ImageModel).
 		Where(t.Status.Eq(string(domain.StatusIndexed))).Find()
 	if err != nil {
 		return nil, wrap("templates for analysis", err)

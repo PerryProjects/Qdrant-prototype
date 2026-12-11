@@ -344,7 +344,7 @@ const refinements = computed(() => [
     </div>
 
     <div v-else :class="{ 'opacity-60 transition-opacity': loading && hits.length }">
-      <ImageGrid :items="hits" :loading="loading" relevance @open="open = $event" />
+      <ImageGrid :items="hits" :loading="loading" relevance boardable @open="open = $event" />
     </div>
 
     <Lightbox

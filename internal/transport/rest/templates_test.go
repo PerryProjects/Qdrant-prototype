@@ -1,9 +1,11 @@
 package rest_test
 
 import (
+	"bytes"
 	"context"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,16 +17,38 @@ import (
 )
 
 type fakeTemplates struct {
-	visual bool
-	limit  int
-	tpl    domain.EmailTemplate
+	visual  bool
+	limit   int
+	tpl     domain.EmailTemplate
+	filter  domain.TemplateFilter
+	picture []byte
 }
 
-func (f *fakeTemplates) Search(_ context.Context, q string, limit int, visual bool) (service.TemplateResult, error) {
-	f.visual, f.limit = visual, limit
+func (f *fakeTemplates) Search(
+	_ context.Context,
+	q string,
+	limit int,
+	visual bool,
+	filter domain.TemplateFilter,
+) (service.TemplateResult, error) {
+	f.visual, f.limit, f.filter = visual, limit, filter
 	return service.TemplateResult{Query: q, Visual: visual, Hits: []service.TemplateHit{
-		{Template: f.tpl, ScreenshotURL: "https://s3/x.png", Score: 0.5},
+		{Template: f.tpl, ScreenshotURL: "https://s3/x.png", Score: 0.5, Variants: 2},
 	}}, nil
+}
+
+func (f *fakeTemplates) SearchByImage(
+	_ context.Context,
+	picture []byte,
+	limit int,
+	filter domain.TemplateFilter,
+) (service.TemplateResult, error) {
+	f.picture, f.limit, f.filter = picture, limit, filter
+	return service.TemplateResult{Visual: true, Hits: []service.TemplateHit{{Template: f.tpl}}}, nil
+}
+
+func (f *fakeTemplates) Facets(context.Context) (domain.TemplateFacets, error) {
+	return domain.TemplateFacets{Categories: []domain.FacetValue{{Value: "Mode", Count: 12}}}, nil
 }
 
 func (f *fakeTemplates) Get(_ context.Context, id uuid.UUID) (service.TemplateHit, error) {
@@ -178,4 +202,52 @@ func TestTemplateGroupsAndDuplicates(t *testing.T) {
 		t.Fatalf("%+v limit=%d", dups, f.limit)
 	}
 	wantError(t, h.do(http.MethodGet, "/api/v1/templates/duplicates", nil, nil), 401, "unauthorized")
+}
+
+func TestTemplateSearchReadsTheFiltersAndReportsVariants(t *testing.T) {
+	t.Parallel()
+	f := &fakeTemplates{tpl: domain.EmailTemplate{ID: uuid.New()}}
+	h := templateServer(t, f)
+	tok := bearer(h.token(domain.RoleUser))
+
+	rec := h.do(
+		http.MethodGet,
+		"/api/v1/templates/search?q=x&category=Mode&category=Sale&company=Zalando&year_from=2023&year_to=2025",
+		nil,
+		tok,
+	)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if want := (domain.TemplateFilter{Categories: []string{"Mode", "Sale"}, Company: "Zalando", YearFrom: 2023,
+		YearTo: 2025}); !slices.Equal(f.filter.Categories, want.Categories) || f.filter.Company != want.Company ||
+		f.filter.YearFrom != want.YearFrom || f.filter.YearTo != want.YearTo {
+		t.Fatalf("%+v", f.filter)
+	}
+	if res := decode[rest.TemplateSearchResponse](t, rec); res.Results[0].Variants != 2 {
+		t.Fatalf("%+v", res.Results[0])
+	}
+	wantError(t, h.do(http.MethodGet, "/api/v1/templates/search?q=x&year_from=abc", nil, tok), 400, "invalid_input")
+
+	facets := decode[rest.TemplateFacets](t, h.do(http.MethodGet, "/api/v1/templates/facets", nil, tok))
+	if len(facets.Categories) != 1 || facets.Categories[0].Count != 12 || facets.Years == nil {
+		t.Fatalf("%+v", facets)
+	}
+}
+
+func TestTemplateSearchByImageTakesAnUpload(t *testing.T) {
+	t.Parallel()
+	f := &fakeTemplates{tpl: domain.EmailTemplate{ID: uuid.New()}}
+	h := templateServer(t, f)
+	tok := bearer(h.token(domain.RoleUser))
+
+	body, ct := multipartBody("file", "shot.png", pngBytes())
+	hdr := bearer(h.token(domain.RoleUser))
+	hdr["Content-Type"] = ct
+	rec := h.do(http.MethodPost, "/api/v1/templates/search/image?limit=5&company=Shop", body, hdr)
+	if rec.Code != http.StatusOK || !bytes.Equal(f.picture, pngBytes()) || f.limit != 5 || f.filter.Company != "Shop" {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	wantError(t, h.do(http.MethodPost, "/api/v1/templates/search/image", strings.NewReader("x"), tok), 400,
+		"invalid_input")
 }

@@ -5,6 +5,8 @@ import { m } from 'motion-v'
 import Skeleton from 'primevue/skeleton'
 import { renewUrl, type ImageStatus } from '../api'
 import StatusBadge, { imageStatus } from './StatusBadge.vue'
+import BoardButtons from './BoardButtons.vue'
+import { favorites, isOn } from '../boards'
 
 export interface GridItem {
   id: string
@@ -19,6 +21,8 @@ const props = defineProps<{
   loading?: boolean
   showStatus?: boolean
   relevance?: boolean
+  // Shows the star and the board menu on each image (only on the user's own images).
+  boardable?: boolean
 }>()
 const emit = defineEmits<{ open: [index: number] }>()
 
@@ -52,7 +56,7 @@ async function onError(item: GridItem) {
       </div>
     </template>
     <ul v-for="(col, c) in columns" v-else :key="c" class="flex min-w-0 flex-1 flex-col gap-3 sm:gap-4">
-      <li v-for="{ item, index } in col" :key="item.id">
+      <li v-for="{ item, index } in col" :key="item.id" class="group/li relative">
         <m.button
           type="button"
           class="group relative block w-full overflow-hidden rounded-2xl bg-surface-200 text-left dark:bg-surface-800"
@@ -109,6 +113,14 @@ async function onError(item: GridItem) {
             />
           </span>
         </m.button>
+        <BoardButtons
+          v-if="boardable"
+          kind="image"
+          :id="item.id"
+          overlay
+          class="absolute right-2 top-2 transition-opacity focus-within:opacity-100 group-hover/li:opacity-100"
+          :class="{ '[@media(hover:hover)]:opacity-0': !isOn(favorites, 'image', item.id) }"
+        />
       </li>
     </ul>
   </div>

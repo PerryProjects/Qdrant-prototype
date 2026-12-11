@@ -28,6 +28,7 @@ type (
 		SetScreenshotKey(ctx context.Context, id uuid.UUID, key string) error
 		MarkIndexed(ctx context.Context, ids []uuid.UUID, textModel, imageModel string) error
 		MarkFailed(ctx context.Context, id uuid.UUID, msg string) error
+		ForAnalysis(ctx context.Context) ([]domain.EmailTemplate, error)
 	}
 	// ObjectStore keeps the screenshot copies.
 	ObjectStore interface {
@@ -41,6 +42,7 @@ type (
 	// TemplateWriter stores template vectors.
 	TemplateWriter interface {
 		UpsertTemplates(ctx context.Context, points []domain.TemplatePoint) error
+		SetTemplatePayloads(ctx context.Context, points []domain.TemplatePoint) error
 	}
 )
 
@@ -75,15 +77,18 @@ const (
 
 // Index computes the vectors of the templates that are not indexed yet (all of them with all) and returns how many
 // were indexed and how many failed. A template whose screenshot cannot be read is indexed by its text only; the next
-// run tries the screenshot again. It stops at the first error of a backend; running it again continues where it
+// run tries the screenshot again. At the end it writes the filter fields of all indexed templates to Qdrant. It stops at the first error of a backend; running it again continues where it
 // stopped.
 func (ix *TemplateIndexer) Index(ctx context.Context, all bool) (int, int, error) {
 	var indexed, failed int
 	after := uuid.Nil
 	for {
 		batch, err := ix.Store.ForIndexing(ctx, after, templateBatch, all)
-		if err != nil || len(batch) == 0 {
+		if err != nil {
 			return indexed, failed, err
+		}
+		if len(batch) == 0 {
+			return indexed, failed, ix.syncPayloads(ctx)
 		}
 		after = batch[len(batch)-1].ID
 		ok, bad, err := ix.indexBatch(ctx, batch)
@@ -124,16 +129,34 @@ func (ix *TemplateIndexer) indexBatch(ctx context.Context, batch []domain.EmailT
 			}
 			continue
 		}
-		points = append(points, domain.TemplatePoint{
-			ID: t.ID.String(), Text: docs.Items[i].Vector, Image: imageVecs[i], TextModel: ix.TextModel,
-			ImageModel: ix.ImageModel,
-		})
+		t.TextModel, t.ImageModel = ix.TextModel, ix.ImageModel
+		p := t.TemplatePayload()
+		p.Text, p.Image = docs.Items[i].Vector, imageVecs[i]
+		points = append(points, p)
 		ids = append(ids, t.ID)
 	}
 	if err = ix.Vectors.UpsertTemplates(ctx, points); err != nil {
 		return 0, failed, fmt.Errorf("storing the vectors: %w", err)
 	}
 	return len(ids), failed, ix.Store.MarkIndexed(ctx, ids, ix.TextModel, ix.ImageModel)
+}
+
+// syncPayloads writes the filter fields of all indexed templates to their points, so that a re-import (or points
+// indexed before the filters existed) needs no new vectors.
+func (ix *TemplateIndexer) syncPayloads(ctx context.Context) error {
+	rows, err := ix.Store.ForAnalysis(ctx)
+	if err != nil {
+		return err
+	}
+	points := make([]domain.TemplatePoint, len(rows))
+	for i, r := range rows {
+		points[i] = r.TemplatePayload()
+	}
+	if err = ix.Vectors.SetTemplatePayloads(ctx, points); err != nil {
+		return err
+	}
+	ix.Log.Infow("template filter fields updated", "templates", len(points))
+	return nil
 }
 
 // embedScreenshots returns one vector per screenshot, nil where there is none or it could not be embedded.

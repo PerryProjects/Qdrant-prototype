@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"path"
 	"strconv"
@@ -416,13 +417,17 @@ func (h *handlers) similar(c *echo.Context) error {
 //	@Tags		templates
 //	@Produce	json
 //	@Security	BearerAuth
-//	@Param		q		query		string	true	"What the e-mail is about, e.g. Black-Friday-Angebot"						maxlength(500)
-//	@Param		limit	query		int		false	"Maximum number of results"													minimum(1)	maximum(50)	default(24)
-//	@Param		visual	query		bool	false	"Also search the screenshots and fuse both rankings; false = by text only"	default(true)
-//	@Success	200		{object}	TemplateSearchResponse
-//	@Failure	400		{object}	ErrorResponse
-//	@Failure	401		{object}	ErrorResponse
-//	@Failure	503		{object}	ErrorResponse
+//	@Param		q			query		string		true	"What the e-mail is about, e.g. Black-Friday-Angebot"						maxlength(500)
+//	@Param		limit		query		int			false	"Maximum number of results"													minimum(1)	maximum(50)	default(24)
+//	@Param		visual		query		bool		false	"Also search the screenshots and fuse both rankings; false = by text only"	default(true)
+//	@Param		category	query		[]string	false	"Only templates with all of these categories (repeatable)"					collectionFormat(multi)
+//	@Param		company		query		string		false	"Only templates of this sender (exact)"
+//	@Param		year_from	query		int			false	"Only templates published in or after this year"
+//	@Param		year_to		query		int			false	"Only templates published in or before this year"
+//	@Success	200			{object}	TemplateSearchResponse
+//	@Failure	400			{object}	ErrorResponse
+//	@Failure	401			{object}	ErrorResponse
+//	@Failure	503			{object}	ErrorResponse
 //	@Router		/templates/search [get]
 func (h *handlers) searchTemplates(c *echo.Context) error {
 	if h.deps.Templates == nil {
@@ -437,11 +442,121 @@ func (h *handlers) searchTemplates(c *echo.Context) error {
 	if err != nil {
 		return invalid("visual must be true or false")
 	}
-	res, err := h.deps.Templates.Search(c.Request().Context(), c.QueryParam("q"), limit, visual)
+	filter, err := templateFilter(c)
+	if err != nil {
+		return err
+	}
+	res, err := h.deps.Templates.Search(c.Request().Context(), c.QueryParam("q"), limit, visual, filter)
 	if err != nil {
 		return err
 	}
 	return c.JSON(http.StatusOK, toTemplateSearchResponse(res))
+}
+
+// templateFilter reads the filter parameters of a template search.
+func templateFilter(c *echo.Context) (domain.TemplateFilter, error) {
+	f := domain.TemplateFilter{Company: strings.TrimSpace(c.QueryParam("company"))}
+	for _, v := range c.QueryParams()["category"] {
+		if v = strings.TrimSpace(v); v != "" {
+			f.Categories = append(f.Categories, v)
+		}
+	}
+	var err error
+	if f.YearFrom, err = echo.QueryParamOr[int](c, "year_from", 0); err != nil || f.YearFrom < 0 {
+		return f, invalid("year_from must be a year")
+	}
+	if f.YearTo, err = echo.QueryParamOr[int](c, "year_to", 0); err != nil || f.YearTo < 0 {
+		return f, invalid("year_to must be a year")
+	}
+	if len(f.Categories) > maxFilterCategories {
+		return f, invalid("at most 10 categories")
+	}
+	return f, nil
+}
+
+const maxFilterCategories = 10
+
+// searchTemplatesByImage godoc
+//
+//	@ID			searchTemplatesByImage
+//	@Summary	Find e-mail templates whose screenshot looks like a picture (a screenshot of an e-mail or any image)
+//	@Tags		templates
+//	@Accept		multipart/form-data
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		file		formData	file		true	"PNG, JPEG or GIF; a picture taller than wide is cut to its top square"
+//	@Param		limit		query		int			false	"Maximum number of results"									minimum(1)	maximum(50)	default(24)
+//	@Param		category	query		[]string	false	"Only templates with all of these categories (repeatable)"	collectionFormat(multi)
+//	@Param		company		query		string		false	"Only templates of this sender (exact)"
+//	@Param		year_from	query		int			false	"Only templates published in or after this year"
+//	@Param		year_to		query		int			false	"Only templates published in or before this year"
+//	@Success	200			{object}	TemplateSearchResponse
+//	@Failure	400			{object}	ErrorResponse
+//	@Failure	401			{object}	ErrorResponse
+//	@Failure	413			{object}	ErrorResponse
+//	@Failure	503			{object}	ErrorResponse
+//	@Router		/templates/search/image [post]
+func (h *handlers) searchTemplatesByImage(c *echo.Context) error {
+	if h.deps.Templates == nil {
+		return errNoTemplates
+	}
+	limit, err := echo.QueryParamOr[int](c, "limit", defaultPageSize)
+	if err != nil {
+		return invalid("limit must be between 1 and 50")
+	}
+	filter, err := templateFilter(c)
+	if err != nil {
+		return err
+	}
+	c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, h.http.MaxUploadBytes+multipartSlack)
+	fh, err := c.FormFile("file")
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return err
+		}
+		return invalid(`expected multipart/form-data with a "file" field`)
+	}
+	f, err := fh.Open()
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	picture, err := io.ReadAll(io.LimitReader(f, h.http.MaxUploadBytes+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(picture)) > h.http.MaxUploadBytes {
+		return &http.MaxBytesError{Limit: h.http.MaxUploadBytes}
+	}
+	res, err := h.deps.Templates.SearchByImage(c.Request().Context(), picture, limit, filter)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, toTemplateSearchResponse(res))
+}
+
+// templateFacets godoc
+//
+//	@ID			templateFacets
+//	@Summary	The values of the template filters (categories, senders, years) with their counts
+//	@Tags		templates
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Success	200	{object}	TemplateFacets
+//	@Failure	401	{object}	ErrorResponse
+//	@Failure	503	{object}	ErrorResponse
+//	@Router		/templates/facets [get]
+func (h *handlers) templateFacets(c *echo.Context) error {
+	if h.deps.Templates == nil {
+		return errNoTemplates
+	}
+	f, err := h.deps.Templates.Facets(c.Request().Context())
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, TemplateFacets{
+		Categories: toFacetValues(f.Categories), Companies: toFacetValues(f.Companies), Years: toFacetValues(f.Years),
+	})
 }
 
 // getTemplate godoc

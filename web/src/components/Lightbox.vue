@@ -5,14 +5,17 @@ import { useEventListener } from '@vueuse/core'
 import { getImage, renewUrl, type ImageItem } from '../api'
 import { formatBytes, formatDate } from '../format'
 import StatusBadge, { imageStatus } from './StatusBadge.vue'
+import BoardButtons from './BoardButtons.vue'
 import type { GridItem } from './ImageGrid.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   items: GridItem[]
   // "search" enables "Mehr davon" / "Weniger davon".
   context?: 'search' | 'similar' | 'library'
   hasMore?: boolean
-}>()
+  // Shows the star and the board menu (off for someone else's images).
+  boardable?: boolean
+}>(), { boardable: true })
 const index = defineModel<number | null>('index', { required: true })
 const emit = defineEmits<{ (e: 'similar' | 'like' | 'unlike', item: GridItem): void; (e: 'end'): void }>()
 
@@ -122,11 +125,13 @@ async function onImgError() {
           <span class="text-sm tabular-nums text-white/70" aria-live="polite">
             {{ (index ?? 0) + 1 }} / {{ items.length }}
           </span>
+          <BoardButtons v-if="boardable" kind="image" :id="item.id" overlay class="ml-auto" />
           <a
             :href="item.url"
             target="_blank"
             rel="noopener"
-            class="ml-auto grid size-11 place-items-center rounded-full text-white/80 transition hover:bg-white/10 hover:text-white"
+            :class="{ 'ml-auto': !boardable }"
+            class="grid size-11 place-items-center rounded-full text-white/80 transition hover:bg-white/10 hover:text-white"
             aria-label="Original in neuem Tab öffnen"
             title="Original öffnen"
           >

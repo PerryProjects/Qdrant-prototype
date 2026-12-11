@@ -4,12 +4,15 @@ import (
 	"errors"
 	"fmt"
 
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/spf13/cobra"
 
 	"github.com/perryprojects/qdrant-prototype/internal/app"
 	"github.com/perryprojects/qdrant-prototype/internal/config"
 	"github.com/perryprojects/qdrant-prototype/internal/domain"
 	"github.com/perryprojects/qdrant-prototype/internal/infra/crawl"
+	"github.com/perryprojects/qdrant-prototype/internal/transport/mcp"
 )
 
 const (
@@ -118,4 +121,29 @@ func (c *cli) templatesCmd() *cobra.Command {
 
 	root.AddCommand(importCmd, indexCmd, analyseCmd)
 	return root
+}
+
+// mcpCmd serves the template library to AI assistants over stdio (the client starts this command).
+func (c *cli) mcpCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "mcp",
+		Short: "Offer the e-mail template library to AI assistants (Model Context Protocol over stdin/stdout)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := c.rt.cfg.Validate(needTemplateIndex); err != nil {
+				return err
+			}
+			ctx := cmd.Context()
+			ct, err := app.New(ctx, c.rt.cfg, c.rt.log, needTemplateIndex)
+			if err != nil {
+				return err
+			}
+			defer ct.Close()
+			t := ct.Templates()
+			if t == nil {
+				return errors.New("the embedding sidecar has no document model (set DOC_MODEL_DIR there)")
+			}
+			return mcp.NewServer(t, ct.Blobs, c.version).Run(ctx, &mcpsdk.StdioTransport{})
+		},
+	}
 }

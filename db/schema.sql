@@ -97,3 +97,26 @@ CREATE INDEX email_templates_unindexed_idx ON email_templates (id)
     WHERE status <> 'indexed' OR (screenshot_key = '' AND source_screenshot <> '');
 CREATE INDEX email_templates_group_idx ON email_templates (group_id, group_score DESC) WHERE group_id IS NOT NULL;
 CREATE INDEX email_templates_duplicate_idx ON email_templates (duplicate_group) WHERE duplicate_group IS NOT NULL;
+
+-- Boards collect templates and images, e.g. for a campaign. Every user has one favourites board. A shared board can
+-- be read by every signed-in user who has its link (including the owner's images on it); only the owner changes it.
+CREATE TABLE boards (
+    id         uuid PRIMARY KEY,
+    owner_id   uuid        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    name       text        NOT NULL,
+    favorites  boolean     NOT NULL DEFAULT false,
+    shared     boolean     NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX boards_favorites_idx ON boards (owner_id) WHERE favorites;
+CREATE INDEX boards_owner_idx ON boards (owner_id, created_at);
+
+-- What is on a board: a template or an image (no foreign key, as it is one of two tables; reads drop missing ones).
+CREATE TABLE board_items (
+    board_id uuid        NOT NULL REFERENCES boards (id) ON DELETE CASCADE,
+    kind     text        NOT NULL CHECK (kind IN ('template', 'image')),
+    item_id  uuid        NOT NULL,
+    added_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (board_id, kind, item_id)
+);

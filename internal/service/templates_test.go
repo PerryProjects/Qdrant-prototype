@@ -45,6 +45,8 @@ type tpl struct {
 	nearSrc   domain.TemplatePoint
 	groups    []domain.TemplateGroup
 	saved     []domain.TemplateAnalysis
+	examples  []string               // RecommendTemplates
+	payloads  []domain.TemplatePoint // SetTemplatePayloads
 }
 
 func newTpl() *tpl {
@@ -81,6 +83,20 @@ func (f *tpl) EmbedImages(_ context.Context, images [][]byte) (domain.EmbeddingB
 func (f *tpl) SearchTemplates(_ context.Context, q qdrant.TemplateQuery) ([]domain.VectorHit, error) {
 	f.lastQuery = q
 	return f.hits, nil
+}
+
+func (f *tpl) RecommendTemplates(_ context.Context, ex []string, _, _ string, _ int) ([]domain.VectorHit, error) {
+	f.examples = ex
+	return f.hits, nil
+}
+
+func (f *tpl) TemplateFacets(context.Context, string) (domain.TemplateFacets, error) {
+	return domain.TemplateFacets{Years: []domain.FacetValue{{Value: "2025", Count: 3}}}, nil
+}
+
+func (f *tpl) SetTemplatePayloads(_ context.Context, points []domain.TemplatePoint) error {
+	f.payloads = append(f.payloads, points...)
+	return nil
 }
 
 func (f *tpl) TemplatePoints(_ context.Context, ids []string) (map[string]domain.TemplatePoint, error) {
@@ -238,7 +254,7 @@ func templateService(f *tpl) *service.Templates {
 		Model: "m1", Translator: m}, config.Search{}, time.Minute)
 	m.translations = map[string]string{"dunkles Design": "dark design"}
 	return service.NewTemplates(service.TemplateDeps{Docs: f, DocModel: "bge", Vectors: f, Templates: f, Blobs: f,
-		Images: images, Log: logging.Nop()}, time.Minute)
+		Images: images, ImageEmbedder: f, Log: logging.Nop()}, time.Minute)
 }
 
 func TestTemplateSearchKeepsTheRankingAndAddsScreenshots(t *testing.T) {
@@ -249,7 +265,7 @@ func TestTemplateSearchKeepsTheRankingAndAddsScreenshots(t *testing.T) {
 	f.rows[b] = domain.EmailTemplate{ID: b, Subject: "B"}
 	f.hits = []domain.VectorHit{hit(b, 0.9), hit(gone, 0.8), hit(a, 0.5)}
 
-	res, err := templateService(f).Search(context.Background(), " Black Friday ", 7, false)
+	res, err := templateService(f).Search(context.Background(), " Black Friday ", 7, false, domain.TemplateFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +273,7 @@ func TestTemplateSearchKeepsTheRankingAndAddsScreenshots(t *testing.T) {
 		res.Hits[1].ScreenshotURL != "https://s3/templates/a.png" || res.Hits[0].ScreenshotURL != "" {
 		t.Fatalf("%+v", res)
 	}
-	if q := f.lastQuery; q.Image != nil || q.TextModel != "bge" || q.Limit != 7 || len(q.Text) != 3 {
+	if q := f.lastQuery; q.Image != nil || q.TextModel != "bge" || q.Limit != 14 || len(q.Text) != 3 {
 		t.Fatalf("a text search must not send an image vector: %+v", q)
 	}
 }
@@ -265,7 +281,9 @@ func TestTemplateSearchKeepsTheRankingAndAddsScreenshots(t *testing.T) {
 func TestVisualTemplateSearchAlsoSendsTheTranslatedImageQuery(t *testing.T) {
 	t.Parallel()
 	f := newTpl()
-	if _, err := templateService(f).Search(context.Background(), "dunkles Design", 5, true); err != nil {
+	if _, err := templateService(
+		f,
+	).Search(context.Background(), "dunkles Design", 5, true, domain.TemplateFilter{}); err != nil {
 		t.Fatal(err)
 	}
 	if q := f.lastQuery; len(q.Image) != 2 || q.ImageModel != "m1" || len(q.Text) != 3 {
@@ -292,7 +310,7 @@ func TestTemplateSearchRefusesBadInputAndAnotherModel(t *testing.T) {
 		if c.setup != nil {
 			c.setup(f)
 		}
-		_, err := templateService(f).Search(context.Background(), c.query, c.limit, false)
+		_, err := templateService(f).Search(context.Background(), c.query, c.limit, false, domain.TemplateFilter{})
 		if domain.KindOf(err) != c.kind {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -364,7 +382,9 @@ func TestIndexCopiesScreenshotsAndFallsBackToTheText(t *testing.T) {
 
 	f := newTpl()
 	copied, stored, broken, refused := uuid.New(), uuid.New(), uuid.New(), uuid.New()
-	f.rows[copied] = domain.EmailTemplate{ID: copied, Subject: "one", SourceScreenshot: srv.URL + "/ok.png"}
+	published := time.Date(2025, 3, 1, 0, 0, 0, 0, time.UTC)
+	f.rows[copied] = domain.EmailTemplate{ID: copied, Subject: "one", SourceScreenshot: srv.URL + "/ok.png",
+		Company: "Shop", Categories: []string{"Mode"}, PublishedAt: &published}
 	f.rows[stored] = domain.EmailTemplate{ID: stored, Subject: "two", ScreenshotKey: "templates/kept.png"}
 	f.rows[broken] = domain.EmailTemplate{ID: broken, Subject: "three", SourceScreenshot: srv.URL + "/missing.png"}
 	f.rows[refused] = domain.EmailTemplate{ID: refused, Subject: "bad text"}
@@ -390,6 +410,13 @@ func TestIndexCopiesScreenshotsAndFallsBackToTheText(t *testing.T) {
 	if byID[copied.String()].Image == nil || byID[stored.String()].Image == nil {
 		t.Fatal("templates with a screenshot need an image vector")
 	}
+	if p := byID[copied.String()]; p.Company != "Shop" || p.Year != 2025 ||
+		!slices.Equal(p.Categories, []string{"Mode"}) {
+		t.Fatalf("a point carries the filter fields: %+v", p)
+	}
+	if len(f.payloads) != len(f.rows) {
+		t.Fatalf("the run ends by writing the filter fields of every template: %d", len(f.payloads))
+	}
 	if p, ok := byID[broken.String()]; !ok || p.Image != nil || p.Text == nil {
 		t.Fatalf("a missing screenshot leaves a text-only point: %+v", p)
 	}
@@ -400,5 +427,98 @@ func TestIndexCopiesScreenshotsAndFallsBackToTheText(t *testing.T) {
 	f.points = nil
 	if indexed, failed, err = ix.Index(context.Background(), false); err != nil || indexed != 0 || failed != 1 {
 		t.Fatalf("second run: indexed=%d failed=%d err=%v", indexed, failed, err)
+	}
+}
+
+func TestTemplateSearchFoldsNearDuplicatesAndPassesTheFilter(t *testing.T) {
+	t.Parallel()
+	f := newTpl()
+	group := uuid.New()
+	a, a2, a3, b, c := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	for _, r := range []domain.EmailTemplate{
+		{ID: a, DuplicateGroup: group}, {ID: a2, DuplicateGroup: group}, {ID: a3, DuplicateGroup: group}, {ID: b},
+		{ID: c},
+	} {
+		f.rows[r.ID] = r
+	}
+	f.hits = []domain.VectorHit{hit(a2, 0.9), hit(b, 0.8), hit(a, 0.7), hit(c, 0.6), hit(a3, 0.5)}
+	filter := domain.TemplateFilter{Categories: []string{"Mode"}, Company: "Zalando", YearFrom: 2024}
+
+	res, err := templateService(f).Search(context.Background(), "x", 2, false, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a2 stands for its group; a and a3 count as its variants even beyond the limit; c does not fit.
+	if len(res.Hits) != 2 || res.Hits[0].Template.ID != a2 || res.Hits[0].Variants != 2 ||
+		res.Hits[1].Template.ID != b {
+		t.Fatalf("%+v", res.Hits)
+	}
+	if q := f.lastQuery; !slices.Equal(q.Filter.Categories, filter.Categories) || q.Filter.Company != "Zalando" ||
+		q.Filter.YearFrom != 2024 || q.Limit != 4 {
+		t.Fatalf("%+v", q)
+	}
+}
+
+func TestTemplateSearchByImageCutsTallScreenshots(t *testing.T) {
+	t.Parallel()
+	f := newTpl()
+	s := templateService(f)
+	if _, err := s.SearchByImage(
+		context.Background(),
+		screenshotPNG(t, 20, 80),
+		5,
+		domain.TemplateFilter{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SearchByImage(
+		context.Background(),
+		screenshotPNG(t, 40, 30),
+		5,
+		domain.TemplateFilter{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.imageSeen) != 2 {
+		t.Fatalf("embedded %d pictures", len(f.imageSeen))
+	}
+	tall, _, err := image.DecodeConfig(bytes.NewReader(f.imageSeen[0]))
+	if err != nil || tall.Width != tall.Height {
+		t.Fatalf("a tall screenshot must be cut to its top square: %+v %v", tall, err)
+	}
+	wide, _, err := image.DecodeConfig(bytes.NewReader(f.imageSeen[1]))
+	if err != nil || wide.Width != 40 || wide.Height != 30 {
+		t.Fatalf("a wide picture must stay as it is: %+v %v", wide, err)
+	}
+	if q := f.lastQuery; q.Text != nil || len(q.Image) != 2 || q.ImageModel != "m1" {
+		t.Fatalf("a picture search must use the screenshot vector only: %+v", q)
+	}
+	_, err = s.SearchByImage(context.Background(), []byte("no image"), 5, domain.TemplateFilter{})
+	if domain.KindOf(err) != domain.KindUnsupported {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestTemplateRecommendationsLeaveOutTheExamplesAndTheirVariants(t *testing.T) {
+	t.Parallel()
+	f := newTpl()
+	group := uuid.New()
+	ex, twin, other := uuid.New(), uuid.New(), uuid.New()
+	pending := uuid.New()
+	f.rows[pending] = domain.EmailTemplate{ID: pending}
+	f.rows[ex] = domain.EmailTemplate{ID: ex, DuplicateGroup: group, Status: domain.StatusIndexed}
+	f.rows[twin] = domain.EmailTemplate{ID: twin, DuplicateGroup: group}
+	f.rows[other] = domain.EmailTemplate{ID: other}
+	f.hits = []domain.VectorHit{hit(twin, 0.99), hit(other, 0.7)}
+
+	hits, err := templateService(f).Recommend(context.Background(), []uuid.UUID{ex, pending, uuid.New()}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0].Template.ID != other || !slices.Equal(f.examples, []string{ex.String()}) {
+		t.Fatalf("%+v %v", hits, f.examples)
+	}
+	if hits, err = templateService(f).Recommend(context.Background(), nil, 5); err != nil || len(hits) != 0 {
+		t.Fatalf("%v %v", hits, err)
 	}
 }

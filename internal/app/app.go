@@ -227,7 +227,7 @@ func (c *Container) Templates() *service.Templates {
 	}
 	return service.NewTemplates(service.TemplateDeps{
 		Docs: c.Embedder, DocModel: c.DocModel, Vectors: c.TemplateVectors, Templates: c.Store.Templates(),
-		Blobs: c.Blobs, Images: c.Search(), Log: c.Log,
+		Blobs: c.Blobs, Images: c.Search(), ImageEmbedder: c.Embedder, Log: c.Log,
 	}, c.Config.S3.PresignTTL)
 }
 
@@ -275,9 +275,11 @@ func (c *Container) RESTServer(frontend fs.FS) (*rest.Server, error) {
 		Log: c.Log, Auth: authSvc, Tokens: issuer, Images: c.Images(), Search: c.Search(), Admin: c.Admin(),
 		Limiter: c.Store.RateLimits(), Ready: c.Store.Ping, Frontend: frontend,
 	}
-	if t := c.Templates(); t != nil { // a nil *Templates in the interface would not be nil
+	t := c.Templates()
+	if t != nil { // a nil *Templates in the interface would not be nil
 		deps.Templates = t
 	}
+	deps.Boards = &service.Boards{Store: c.Store.Boards(), Templates: t, Images: c.Search(), Log: c.Log}
 	return rest.New(deps, cfg.HTTP, cfg.Auth, c.imageOrigin())
 }
 

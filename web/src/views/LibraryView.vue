@@ -96,7 +96,7 @@ function showSimilar(item: GridItem) {
     <Button class="mt-5" label="Bilder hochladen" icon="pi pi-cloud-upload" @click="router.push({ name: 'upload' })" />
   </div>
 
-  <ImageGrid v-else :items="items" :loading="loading" show-status @open="open = $event" />
+  <ImageGrid v-else :items="items" :loading="loading" show-status boardable @open="open = $event" />
 
   <div ref="sentinel" class="flex min-h-20 items-center justify-center py-6">
     <i v-if="loading && items.length" class="pi pi-spin pi-spinner text-xl text-surface-400" aria-label="Lade weitere Bilder" />

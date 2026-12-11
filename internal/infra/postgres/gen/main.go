@@ -43,6 +43,8 @@ func main() {
 			gen.FieldType("tonality", "datatypes.JSONSlice[string]"),
 		),
 		g.GenerateModel("template_groups"),
+		g.GenerateModel("boards"),
+		g.GenerateModel("board_items"),
 		// gen cuts the column default at the "::" of its cast; GORM only needs to know that there is one (it then
 		// leaves a zero window_start out of the INSERT, so the database clock picks the window).
 		g.GenerateModel("rate_limits", gen.FieldGORMTag("window_start", func(tag field.GormTag) field.GormTag {

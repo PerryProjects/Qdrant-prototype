@@ -80,7 +80,15 @@ func NewRoot(version string) *cobra.Command {
 	}
 	root.PersistentFlags().
 		StringVar(&c.configFile, "config", "", "config file (yaml, json or toml); environment variables take precedence")
-	root.AddCommand(c.serveCmd(), c.workerCmd(), c.importCmd(), c.templatesCmd(), c.userCmd(), c.versionCmd())
+	root.AddCommand(
+		c.serveCmd(),
+		c.workerCmd(),
+		c.importCmd(),
+		c.templatesCmd(),
+		c.mcpCmd(),
+		c.userCmd(),
+		c.versionCmd(),
+	)
 	return root
 }
 

@@ -32,6 +32,13 @@ export const router = createRouter({
       component: () => import('./views/TemplateDuplicatesView.vue'),
       meta: { title: 'Doppelte Vorlagen' },
     },
+    { path: '/boards', name: 'boards', component: () => import('./views/BoardsView.vue'), meta: { title: 'Boards' } },
+    {
+      path: '/boards/:id',
+      name: 'boards-detail',
+      component: () => import('./views/BoardView.vue'),
+      meta: { title: 'Board' },
+    },
     { path: '/upload', name: 'upload', component: () => import('./views/UploadView.vue'), meta: { title: 'Hochladen' } },
     { path: '/library', name: 'library', component: () => import('./views/LibraryView.vue'), meta: { title: 'Bibliothek' } },
     {

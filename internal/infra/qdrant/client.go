@@ -197,10 +197,10 @@ func (c *Client) ensureCollection(ctx context.Context, dim int, lostRace bool) e
 	}
 	// Creating an index that exists is a no-op, so collections from before the owner field get it too. The owner index
 	// is a tenant index: Qdrant keeps each owner's points together, so a filtered search reads only that owner's data.
-	if err = c.createIndex(ctx, payloadModel, "keyword"); err != nil {
+	if err = c.createIndex(ctx, payloadModel, schemaKeyword); err != nil {
 		return err
 	}
-	return c.createIndex(ctx, payloadOwner, map[string]any{"type": "keyword", "is_tenant": true})
+	return c.createIndex(ctx, payloadOwner, map[string]any{"type": schemaKeyword, "is_tenant": true})
 }
 
 // createIndex creates a payload index; one that exists already is left as it is.
@@ -220,19 +220,30 @@ func (c *Client) UpsertBatch(ctx context.Context, points []domain.VectorPoint) e
 	pts := make([]map[string]any, len(points))
 	for i, p := range points {
 		pts[i] = map[string]any{
-			"id":      p.ID,
-			"vector":  p.Vector,
-			"payload": map[string]any{payloadModel: p.Model, payloadOwner: p.Owner},
+			"id":         p.ID,
+			"vector":     p.Vector,
+			fieldPayload: map[string]any{payloadModel: p.Model, payloadOwner: p.Owner},
 		}
 	}
-	return c.do(ctx, http.MethodPut, c.path("/points?wait=true"), map[string]any{"points": pts}, nil)
+	return c.do(ctx, http.MethodPut, c.path("/points?wait=true"), map[string]any{fieldPoints: pts}, nil)
 }
 
 // matching is a filter that requires each payload field to have the given value.
+// Names of the Qdrant API that recur.
+const (
+	fieldKey      = "key"
+	fieldPayload  = "payload"
+	fieldPoints   = "points"
+	schemaKeyword = "keyword"
+)
+
 func matching(fieldValues ...string) map[string]any {
 	must := make([]map[string]any, 0, len(fieldValues)/2) //nolint:mnd // pairs
 	for i := 0; i+1 < len(fieldValues); i += 2 {
-		must = append(must, map[string]any{"key": fieldValues[i], "match": map[string]any{"value": fieldValues[i+1]}})
+		must = append(
+			must,
+			map[string]any{fieldKey: fieldValues[i], "match": map[string]any{"value": fieldValues[i+1]}},
+		)
 	}
 	return map[string]any{"must": must}
 }
@@ -307,15 +318,16 @@ func (c *Client) Search(
 	return c.query(ctx, vector, limit, scopeFilter(scope))
 }
 
-// Recommend returns the points nearest to the stored vectors of the `positive` points (Qdrant's recommend query,
-// strategy average_vector), restricted to the scope and without the examples themselves.
+// Recommend returns the points nearest to any of the stored vectors of the `positive` points (Qdrant's recommend
+// query, strategy best_score: every example counts on its own, and with one example the score is the cosine to it),
+// restricted to the scope and without the examples themselves.
 func (c *Client) Recommend(
 	ctx context.Context,
 	positive []string,
 	limit int,
 	scope domain.VectorScope,
 ) ([]domain.VectorHit, error) {
-	q := map[string]any{"recommend": map[string]any{"positive": positive, "strategy": "average_vector"}}
+	q := map[string]any{"recommend": map[string]any{"positive": positive, "strategy": "best_score"}}
 	return c.query(ctx, q, limit, scopeFilter(scope, positive...))
 }
 

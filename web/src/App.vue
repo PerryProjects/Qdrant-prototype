@@ -28,6 +28,7 @@ const tabs = computed(() =>
   [
     { name: 'search', label: 'Suche', icon: 'pi pi-search', to: { name: 'search', query: lastSearch.value } },
     { name: 'templates', label: 'Vorlagen', icon: 'pi pi-envelope', to: { name: 'templates', query: lastTemplates.value } },
+    { name: 'boards', label: 'Boards', icon: 'pi pi-bookmark', to: { name: 'boards' } },
     { name: 'upload', label: 'Hochladen', icon: 'pi pi-cloud-upload', to: { name: 'upload' } },
     { name: 'library', label: 'Bibliothek', icon: 'pi pi-images', to: { name: 'library' } },
     { name: 'admin', label: 'Admin', icon: 'pi pi-chart-bar', to: { name: 'admin' }, admin: true },

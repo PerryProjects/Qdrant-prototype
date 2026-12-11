@@ -212,6 +212,31 @@ func (s *Search) Similar(ctx context.Context, owner, id uuid.UUID, limit int) (S
 	return SearchResult{Query: id.String(), Model: s.Model, Hits: out}, nil
 }
 
+// recommend returns the viewer's images like any of the examples (which may be someone else's, on a shared board),
+// without the examples and above the similarity floor.
+func (s *Search) recommend(ctx context.Context, viewer uuid.UUID, examples []uuid.UUID, limit int) ([]Hit, error) {
+	rows, err := s.Images.GetMany(ctx, examples)
+	if err != nil {
+		return nil, err
+	}
+	// Only indexed images have a vector; Qdrant refuses an example without one.
+	ids := make([]string, 0, len(rows))
+	for id, img := range rows {
+		if img.Status == domain.StatusIndexed {
+			ids = append(ids, id.String())
+		}
+	}
+	if len(ids) == 0 {
+		return []Hit{}, nil
+	}
+	hits, err := s.Vectors.Recommend(ctx, ids, limit, s.scope(viewer))
+	if err != nil {
+		return nil, s.vectorsUnavailable("image recommendation failed", err)
+	}
+	hits = slices.DeleteFunc(hits, func(h domain.VectorHit) bool { return h.Score < s.similarMin })
+	return s.hits(ctx, viewer, hits)
+}
+
 // scope restricts a vector search to the indexed model and the owner's images.
 func (s *Search) scope(owner uuid.UUID) domain.VectorScope {
 	return domain.VectorScope{Model: s.Model, Owner: owner.String()}

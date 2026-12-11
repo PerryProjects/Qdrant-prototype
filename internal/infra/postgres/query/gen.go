@@ -17,6 +17,8 @@ import (
 
 var (
 	Q             = new(Query)
+	Board         *board
+	BoardItem     *boardItem
 	EmailTemplate *emailTemplate
 	Image         *image
 	RateLimit     *rateLimit
@@ -27,6 +29,8 @@ var (
 
 func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	*Q = *Use(db, opts...)
+	Board = &Q.Board
+	BoardItem = &Q.BoardItem
 	EmailTemplate = &Q.EmailTemplate
 	Image = &Q.Image
 	RateLimit = &Q.RateLimit
@@ -38,6 +42,8 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 	return &Query{
 		db:            db,
+		Board:         newBoard(db, opts...),
+		BoardItem:     newBoardItem(db, opts...),
 		EmailTemplate: newEmailTemplate(db, opts...),
 		Image:         newImage(db, opts...),
 		RateLimit:     newRateLimit(db, opts...),
@@ -50,6 +56,8 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 type Query struct {
 	db *gorm.DB
 
+	Board         board
+	BoardItem     boardItem
 	EmailTemplate emailTemplate
 	Image         image
 	RateLimit     rateLimit
@@ -65,6 +73,8 @@ func (q *Query) UnderlyingDB() *gorm.DB { return q.db }
 func (q *Query) clone(db *gorm.DB) *Query {
 	return &Query{
 		db:            db,
+		Board:         q.Board.clone(db),
+		BoardItem:     q.BoardItem.clone(db),
 		EmailTemplate: q.EmailTemplate.clone(db),
 		Image:         q.Image.clone(db),
 		RateLimit:     q.RateLimit.clone(db),
@@ -85,6 +95,8 @@ func (q *Query) WriteDB() *Query {
 func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 	return &Query{
 		db:            db,
+		Board:         q.Board.replaceDB(db),
+		BoardItem:     q.BoardItem.replaceDB(db),
 		EmailTemplate: q.EmailTemplate.replaceDB(db),
 		Image:         q.Image.replaceDB(db),
 		RateLimit:     q.RateLimit.replaceDB(db),
@@ -95,6 +107,8 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 }
 
 type queryCtx struct {
+	Board         IBoardDo
+	BoardItem     IBoardItemDo
 	EmailTemplate IEmailTemplateDo
 	Image         IImageDo
 	RateLimit     IRateLimitDo
@@ -105,6 +119,8 @@ type queryCtx struct {
 
 func (q *Query) WithContext(ctx context.Context) *queryCtx {
 	return &queryCtx{
+		Board:         q.Board.WithContext(ctx),
+		BoardItem:     q.BoardItem.WithContext(ctx),
 		EmailTemplate: q.EmailTemplate.WithContext(ctx),
 		Image:         q.Image.WithContext(ctx),
 		RateLimit:     q.RateLimit.WithContext(ctx),

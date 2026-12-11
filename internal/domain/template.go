@@ -71,11 +71,50 @@ func (m TemplateMatch) Score() float32 {
 	return (m.Text + m.Image) / 2 //nolint:mnd // the mean of two
 }
 
-// TemplatePoint holds the two vectors of a template: its text and its screenshot.
+// TemplatePoint holds the two vectors of a template (its text and its screenshot) and the fields searches filter on.
 type TemplatePoint struct {
 	ID         string
 	Text       []float32
 	Image      []float32
 	TextModel  string
 	ImageModel string
+	Company    string
+	Categories []string
+	Year       int // 0 = unknown
+}
+
+// TemplatePayload returns the point of a template without vectors, for updating its filter fields.
+func (t EmailTemplate) TemplatePayload() TemplatePoint {
+	p := TemplatePoint{
+		ID:         t.ID.String(),
+		TextModel:  t.TextModel,
+		ImageModel: t.ImageModel,
+		Company:    t.Company,
+		Categories: t.Categories,
+	}
+	if t.PublishedAt != nil {
+		p.Year = t.PublishedAt.Year()
+	}
+	return p
+}
+
+// TemplateFilter narrows a template search: all categories, the sender and a range of years (0 = open).
+type TemplateFilter struct {
+	Categories []string
+	Company    string
+	YearFrom   int
+	YearTo     int
+}
+
+// FacetValue is a value of a filter field and how many templates have it.
+type FacetValue struct {
+	Value string
+	Count int
+}
+
+// TemplateFacets are the values the template filters offer, most frequent first (years newest first).
+type TemplateFacets struct {
+	Categories []FacetValue
+	Companies  []FacetValue
+	Years      []FacetValue
 }

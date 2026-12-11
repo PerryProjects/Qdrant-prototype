@@ -170,6 +170,30 @@ type TemplateHit struct {
 	Score float32 `json:"score"`
 	// Similarity to the template the list is about (similar templates only).
 	Similarity *TemplateSimilarity `json:"similarity,omitempty"`
+	// Variants is how many near-duplicates of this template the list left out.
+	Variants int `json:"variants"`
+}
+
+// FacetValue is a filter value and how many templates have it.
+type FacetValue struct {
+	Value string `json:"value"`
+	Count int    `json:"count"`
+}
+
+// TemplateFacets are the values of the template filters, most frequent first (years newest first; the 1,000 most
+// frequent senders).
+type TemplateFacets struct {
+	Categories []FacetValue `json:"categories"`
+	Companies  []FacetValue `json:"companies"`
+	Years      []FacetValue `json:"years"`
+}
+
+func toFacetValues(vs []domain.FacetValue) []FacetValue {
+	out := make([]FacetValue, len(vs))
+	for i, v := range vs {
+		out[i] = FacetValue{Value: v.Value, Count: v.Count}
+	}
+	return out
 }
 
 // TemplateSimilarity is how similar two templates are.
@@ -252,7 +276,7 @@ func toTemplateHits(hs []service.TemplateHit) []TemplateHit {
 		if len(excerpt) > excerptRunes {
 			excerpt = append(excerpt[:excerptRunes], '…')
 		}
-		out[i] = TemplateHit{Template: toTemplate(h), Excerpt: string(excerpt), Score: h.Score}
+		out[i] = TemplateHit{Template: toTemplate(h), Excerpt: string(excerpt), Score: h.Score, Variants: h.Variants}
 		if h.Similarity != nil {
 			sim := toTemplateSimilarity(*h.Similarity)
 			out[i].Similarity = &sim
