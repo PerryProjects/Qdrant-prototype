@@ -52,6 +52,16 @@ type (
 		) (service.SearchResult, error)
 		Similar(ctx context.Context, owner, id uuid.UUID, limit int) (service.SearchResult, error)
 	}
+	// TemplateService is the search in the shared e-mail template library.
+	TemplateService interface {
+		Search(ctx context.Context, query string, limit int, visual bool) (service.TemplateResult, error)
+		Get(ctx context.Context, id uuid.UUID) (service.TemplateHit, error)
+		Similar(ctx context.Context, id uuid.UUID, limit int) (service.TemplateResult, error)
+		Compare(ctx context.Context, a, b uuid.UUID) (domain.TemplateMatch, error)
+		Groups(ctx context.Context) ([]service.TemplateGroupOverview, error)
+		GroupMembers(ctx context.Context, group, limit, offset int) ([]service.TemplateHit, int64, error)
+		Duplicates(ctx context.Context, limit, offset int) ([][]service.TemplateHit, int64, error)
+	}
 	// AdminService is the admin use case.
 	AdminService interface {
 		Stats(ctx context.Context) (map[domain.ImageStatus]int, error)
@@ -71,7 +81,9 @@ type Deps struct {
 	Tokens TokenVerifier
 	Images ImageService
 	Search SearchService
-	Admin  AdminService
+	// Templates is the e-mail template search; nil when the sidecar has no text model (the routes answer 503).
+	Templates TemplateService
+	Admin     AdminService
 	// Limiter backs the login/refresh rate limit (required unless the limit is switched off).
 	Limiter RateLimiter
 	// Ready reports whether the service can serve traffic (e.g. database reachable).
@@ -246,6 +258,13 @@ func (s *Server) routes() error {
 	authed.GET("/images/:id", h.getImage)
 	authed.GET("/images/:id/similar", h.similar)
 	authed.GET("/search", h.search)
+	authed.GET("/templates/search", h.searchTemplates)
+	authed.GET("/templates/groups", h.templateGroups)
+	authed.GET("/templates/groups/:group", h.templateGroup)
+	authed.GET("/templates/duplicates", h.templateDuplicates)
+	authed.GET("/templates/:id", h.getTemplate)
+	authed.GET("/templates/:id/similar", h.similarTemplates)
+	authed.GET("/templates/:id/compare/:other", h.compareTemplates)
 
 	admin := authed.Group("/admin", requireRole(domain.RoleAdmin))
 	admin.GET("/stats", h.stats)

@@ -5,6 +5,12 @@
 //! "total"), so only text that lingua takes for German with at least `german_threshold` confidence is
 //! translated. Beam search follows CTranslate2 (beam 4, at most 40 tokens, scores divided by the length), which
 //! the Python service this replaces used; greedy decoding was clearly worse on the evaluation queries.
+//!
+//! Marian also relies on German capitalisation: typed in lowercase, 90 of the 223 German evaluation queries
+//! came out differently and often as nonsense ("ente" became "member state", "welpe" "whiche"). Text without
+//! case (all lower or all upper) is therefore detected in lowercase and translated with every word capitalised;
+//! 193 of the 223 then translate as when written properly, the rest stay untranslated. Detection must not see the
+//! capitalised text: lingua then takes 18 of 228 English queries for German.
 
 use crate::engine::{load_session, EmbedError};
 use anyhow::{anyhow, bail, Context, Result};
@@ -77,6 +83,8 @@ impl Translator {
 
     /// The English text, or `None` if the text is not German (or translates to nothing).
     pub async fn translate(&self, text: String) -> std::result::Result<Option<String>, EmbedError> {
+        let caseless = !(text.chars().any(char::is_uppercase) && text.chars().any(char::is_lowercase));
+        let text = if caseless { text.to_lowercase() } else { text };
         let detector = self.detector.clone();
         let (text, german) = tokio::task::spawn_blocking(move || {
             let german = detector.compute_language_confidence(text.as_str(), Language::German);
@@ -87,6 +95,7 @@ impl Translator {
         if german < self.threshold {
             return Ok(None);
         }
+        let text = if caseless { capitalise_words(&text) } else { text };
         let (reply, rx) = oneshot::channel();
         self.jobs.try_send((text, reply)).map_err(|e| match e {
             mpsc::TrySendError::Full(_) => EmbedError::Overloaded,
@@ -98,6 +107,18 @@ impl Translator {
             Err(_) => Err(EmbedError::Internal(anyhow!("translation thread dropped the request"))),
         }
     }
+}
+
+/// "hund am strand" -> "Hund Am Strand": wrong for the small words, but Marian gets the nouns, which carry the
+/// meaning, right (218 of 223 queries as with proper case, against 214 when only the first letter is capitalised).
+fn capitalise_words(text: &str) -> String {
+    text.split_whitespace()
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
 /// The parts of sentencepiece's model.proto needed to rebuild the source tokenizer.

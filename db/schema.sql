@@ -53,3 +53,47 @@ CREATE TABLE rate_limits (
     hits         integer     NOT NULL,
     PRIMARY KEY (key, window_start)
 );
+
+-- Groups of similar e-mail templates, found by clustering their vectors (`imgsearch templates analyse` replaces them).
+CREATE TABLE template_groups (
+    id    integer PRIMARY KEY,                           -- 1 = the largest group
+    label text    NOT NULL,                              -- the most telling categories of its members
+    size  integer NOT NULL
+);
+
+-- Marketing e-mail templates, shared by all users (imported from a crawl with `imgsearch templates import`). Only what
+-- search and the chat need is kept: no submitter names, notes or raw HTML, and e-mail addresses in the text are masked.
+CREATE TABLE email_templates (
+    id                uuid PRIMARY KEY,                  -- the crawl's ID, so a re-import updates the row
+    slug              text        NOT NULL DEFAULT '',
+    subject           text        NOT NULL DEFAULT '',
+    preheader         text        NOT NULL DEFAULT '',
+    company           text        NOT NULL DEFAULT '',
+    body              text        NOT NULL DEFAULT '',   -- plain text of the e-mail
+    first_cta         text        NOT NULL DEFAULT '',
+    summary           text        NOT NULL DEFAULT '',
+    primary_category  text        NOT NULL DEFAULT '',
+    categories        jsonb       NOT NULL DEFAULT '[]', -- JSON arrays of strings
+    tags              jsonb       NOT NULL DEFAULT '[]',
+    tonality          jsonb       NOT NULL DEFAULT '[]',
+    target_audience   text        NOT NULL DEFAULT '',
+    published_at      timestamptz,
+    source_screenshot text        NOT NULL DEFAULT '',   -- URL of the desktop screenshot in the crawl
+    screenshot_key    text        NOT NULL DEFAULT '',   -- its copy in our object store; '' until copied
+    status            text        NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'indexed', 'failed')),
+    text_model        text        NOT NULL DEFAULT '',   -- models of the vectors in Qdrant
+    image_model       text        NOT NULL DEFAULT '',
+    error             text        NOT NULL DEFAULT '',
+    imported_at       timestamptz NOT NULL DEFAULT now(),
+    indexed_at        timestamptz,
+    -- written by `imgsearch templates analyse` from the vectors (NULL until it ran):
+    group_id          integer REFERENCES template_groups (id) ON DELETE SET NULL,
+    group_score       real,                              -- cosine to the group's centre; typical members first
+    duplicate_group   uuid,                              -- the same for all near-duplicates: the oldest one's ID
+    duplicate_score   real                               -- similarity to the closest other member of that group
+);
+-- the indexer's search for templates that still need vectors or a copy of their screenshot
+CREATE INDEX email_templates_unindexed_idx ON email_templates (id)
+    WHERE status <> 'indexed' OR (screenshot_key = '' AND source_screenshot <> '');
+CREATE INDEX email_templates_group_idx ON email_templates (group_id, group_score DESC) WHERE group_id IS NOT NULL;
+CREATE INDEX email_templates_duplicate_idx ON email_templates (duplicate_group) WHERE duplicate_group IS NOT NULL;

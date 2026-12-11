@@ -25,6 +25,16 @@ impl Service {
     /// Converts per-item results. Caller errors become per-item `invalid_input`; any infrastructure
     /// error fails the whole call so the client can retry it as a unit.
     fn respond(&self, results: Vec<Result<Vec<f32>, EmbedError>>) -> Result<Response<EmbedResponse>, Status> {
+        let i = &self.engine.info;
+        self.respond_as(&i.model, i.dim, results)
+    }
+
+    fn respond_as(
+        &self,
+        model: &str,
+        dim: usize,
+        results: Vec<Result<Vec<f32>, EmbedError>>,
+    ) -> Result<Response<EmbedResponse>, Status> {
         let mut items = Vec::with_capacity(results.len());
         for r in results {
             let outcome = match r {
@@ -40,11 +50,7 @@ impl Service {
             };
             items.push(ItemResult { outcome: Some(outcome) });
         }
-        Ok(Response::new(EmbedResponse {
-            model: self.engine.info.model.clone(),
-            dim: self.engine.info.dim as u32,
-            results: items,
-        }))
+        Ok(Response::new(EmbedResponse { model: model.to_string(), dim: dim as u32, results: items }))
     }
 
     fn check_count(&self, n: usize) -> Result<(), Status> {
@@ -74,6 +80,8 @@ impl Embedder for Service {
             max_request_items: i.max_request_items as u32,
             max_request_bytes: i.max_request_bytes as u64,
             translation_model: i.translation_model.clone(),
+            doc_model: i.doc_model.clone(),
+            doc_dim: i.doc_dim as u32,
         }))
     }
 
@@ -89,6 +97,18 @@ impl Embedder for Service {
         self.check_count(texts.len())?;
         let results = self.engine.embed_texts(texts).await;
         self.respond(results)
+    }
+
+    async fn embed_documents(&self, req: Request<EmbedTextsRequest>) -> Result<Response<EmbedResponse>, Status> {
+        let texts = req.into_inner().texts;
+        self.check_count(texts.len())?;
+        let results = self
+            .engine
+            .embed_documents(texts)
+            .await
+            .ok_or_else(|| Status::unimplemented("this sidecar has no document model"))?;
+        let i = &self.engine.info;
+        self.respond_as(&i.doc_model, i.doc_dim, results)
     }
 
     async fn translate(&self, req: Request<TranslateRequest>) -> Result<Response<TranslateResponse>, Status> {

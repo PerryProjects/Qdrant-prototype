@@ -68,7 +68,10 @@ type Auth struct {
 type Search struct {
 	MinScore      float64 `mapstructure:"min_score"`      // hits below this cosine similarity are dropped; 0 = off
 	RelativeScore float64 `mapstructure:"relative_score"` // hits below this fraction of the best hit are dropped; 0 = off
-	CacheSize     int     `mapstructure:"cache_size"`     // distinct query embeddings kept in memory; 0 = off
+	// SimilarMinScore drops "similar images" whose cosine similarity to the image is below it; 0 = off. Image to
+	// image scores are on another scale than text to image ones.
+	SimilarMinScore float64 `mapstructure:"similar_min_score"`
+	CacheSize       int     `mapstructure:"cache_size"` // distinct query embeddings kept in memory; 0 = off
 }
 
 type Postgres struct {
@@ -95,6 +98,8 @@ type Qdrant struct {
 	URL        string `mapstructure:"url"`
 	APIKey     string `mapstructure:"api_key"`
 	Collection string `mapstructure:"collection"`
+	// TemplateCollection holds the e-mail templates (text and screenshot vectors).
+	TemplateCollection string `mapstructure:"template_collection"`
 }
 
 type Embedder struct {
@@ -154,6 +159,11 @@ func (c *Config) Validate(needs Need) error {
 		req(
 			c.Search.RelativeScore >= 0 && c.Search.RelativeScore <= 1,
 			"search.relative_score",
+			"must be between 0 and 1",
+		)
+		req(
+			c.Search.SimilarMinScore >= 0 && c.Search.SimilarMinScore <= 1,
+			"search.similar_min_score",
 			"must be between 0 and 1",
 		)
 		req(c.Search.CacheSize >= 0, "search.cache_size", "must not be negative")

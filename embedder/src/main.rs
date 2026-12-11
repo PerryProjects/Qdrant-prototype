@@ -21,6 +21,7 @@ async fn main() -> Result<()> {
         image_batch = engine.info.max_image_batch,
         text_batch = engine.info.max_text_batch,
         translation = %engine.info.translation_model,
+        doc_model = %engine.info.doc_model,
         "models ready"
     );
 

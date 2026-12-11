@@ -112,11 +112,15 @@ func defaults() map[string]any {
 		"qdrant.api_key":    "",
 		"qdrant.collection": "images",
 
+		"qdrant.template_collection": "templates",
+
 		"embedder.addr": "localhost:8082",
 
 		"search.min_score":      0.07, // cosine; SigLIP 2 Base. Model dependent, see the README ("Search quality")
 		"search.relative_score": 0.7,  // a fraction of the best hit; 0.6 let too much through on a library of 1,000 photos
-		"search.cache_size":     1000,
+		// image to image cosine, SigLIP 2 Base: drops the far tail for 0.015 of recall (README, "Result cut-offs")
+		"search.similar_min_score": 0.6,
+		"search.cache_size":        1000,
 
 		"rabbitmq.url": "",
 

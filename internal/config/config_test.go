@@ -34,7 +34,8 @@ func TestDefaults(t *testing.T) {
 	if c.HTTP.Addr != "127.0.0.1:8080" || c.Auth.AccessTTL != 15*time.Minute || c.Worker.BatchSize != 8 ||
 		c.Embedder.Addr != "localhost:8082" || c.Qdrant.Collection != "images" || !c.Auth.CookieSecure ||
 		c.HTTP.MaxUploadBytes != 25<<20 || c.HTTP.ShutdownDelay != 0 ||
-		c.Search.MinScore != 0.07 || c.Search.RelativeScore != 0.7 || c.Search.CacheSize != 1000 {
+		c.Search.MinScore != 0.07 || c.Search.RelativeScore != 0.7 || c.Search.CacheSize != 1000 ||
+		c.Search.SimilarMinScore != 0.6 {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
 }

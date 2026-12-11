@@ -19,10 +19,11 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Embedder_GetInfo_FullMethodName     = "/embedder.v1.Embedder/GetInfo"
-	Embedder_EmbedImages_FullMethodName = "/embedder.v1.Embedder/EmbedImages"
-	Embedder_EmbedTexts_FullMethodName  = "/embedder.v1.Embedder/EmbedTexts"
-	Embedder_Translate_FullMethodName   = "/embedder.v1.Embedder/Translate"
+	Embedder_GetInfo_FullMethodName        = "/embedder.v1.Embedder/GetInfo"
+	Embedder_EmbedImages_FullMethodName    = "/embedder.v1.Embedder/EmbedImages"
+	Embedder_EmbedTexts_FullMethodName     = "/embedder.v1.Embedder/EmbedTexts"
+	Embedder_Translate_FullMethodName      = "/embedder.v1.Embedder/Translate"
+	Embedder_EmbedDocuments_FullMethodName = "/embedder.v1.Embedder/EmbedDocuments"
 )
 
 // EmbedderClient is the client API for Embedder service.
@@ -45,6 +46,10 @@ type EmbedderClient interface {
 	// unchanged with translated = false. UNIMPLEMENTED when the sidecar has no translation model
 	// (InfoResponse.translation_model is empty); INVALID_ARGUMENT for empty text or more than 500 characters.
 	Translate(ctx context.Context, in *TranslateRequest, opts ...grpc.CallOption) (*TranslateResponse, error)
+	// Embeds texts (documents and search queries alike) with the multilingual text model of the e-mail templates
+	// (InfoResponse.doc_model); its vectors are not comparable with those of EmbedTexts. Per-item errors and call errors
+	// as for EmbedTexts; UNIMPLEMENTED when the sidecar has no text model.
+	EmbedDocuments(ctx context.Context, in *EmbedTextsRequest, opts ...grpc.CallOption) (*EmbedResponse, error)
 }
 
 type embedderClient struct {
@@ -95,6 +100,16 @@ func (c *embedderClient) Translate(ctx context.Context, in *TranslateRequest, op
 	return out, nil
 }
 
+func (c *embedderClient) EmbedDocuments(ctx context.Context, in *EmbedTextsRequest, opts ...grpc.CallOption) (*EmbedResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EmbedResponse)
+	err := c.cc.Invoke(ctx, Embedder_EmbedDocuments_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // EmbedderServer is the server API for Embedder service.
 // All implementations must embed UnimplementedEmbedderServer
 // for forward compatibility.
@@ -115,6 +130,10 @@ type EmbedderServer interface {
 	// unchanged with translated = false. UNIMPLEMENTED when the sidecar has no translation model
 	// (InfoResponse.translation_model is empty); INVALID_ARGUMENT for empty text or more than 500 characters.
 	Translate(context.Context, *TranslateRequest) (*TranslateResponse, error)
+	// Embeds texts (documents and search queries alike) with the multilingual text model of the e-mail templates
+	// (InfoResponse.doc_model); its vectors are not comparable with those of EmbedTexts. Per-item errors and call errors
+	// as for EmbedTexts; UNIMPLEMENTED when the sidecar has no text model.
+	EmbedDocuments(context.Context, *EmbedTextsRequest) (*EmbedResponse, error)
 	mustEmbedUnimplementedEmbedderServer()
 }
 
@@ -136,6 +155,9 @@ func (UnimplementedEmbedderServer) EmbedTexts(context.Context, *EmbedTextsReques
 }
 func (UnimplementedEmbedderServer) Translate(context.Context, *TranslateRequest) (*TranslateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Translate not implemented")
+}
+func (UnimplementedEmbedderServer) EmbedDocuments(context.Context, *EmbedTextsRequest) (*EmbedResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method EmbedDocuments not implemented")
 }
 func (UnimplementedEmbedderServer) mustEmbedUnimplementedEmbedderServer() {}
 func (UnimplementedEmbedderServer) testEmbeddedByValue()                  {}
@@ -230,6 +252,24 @@ func _Embedder_Translate_Handler(srv interface{}, ctx context.Context, dec func(
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Embedder_EmbedDocuments_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EmbedTextsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EmbedderServer).EmbedDocuments(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Embedder_EmbedDocuments_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EmbedderServer).EmbedDocuments(ctx, req.(*EmbedTextsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Embedder_ServiceDesc is the grpc.ServiceDesc for Embedder service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -252,6 +292,10 @@ var Embedder_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Translate",
 			Handler:    _Embedder_Translate_Handler,
+		},
+		{
+			MethodName: "EmbedDocuments",
+			Handler:    _Embedder_EmbedDocuments_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

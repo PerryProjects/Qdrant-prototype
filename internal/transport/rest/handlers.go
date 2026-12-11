@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -405,6 +406,252 @@ func (h *handlers) similar(c *echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, toSearchResponse(res))
 }
+
+// ---- e-mail templates ----
+
+// searchTemplates godoc
+//
+//	@ID			searchTemplates
+//	@Summary	Find e-mail templates of the shared library by a text (German or English)
+//	@Tags		templates
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		q		query		string	true	"What the e-mail is about, e.g. Black-Friday-Angebot"						maxlength(500)
+//	@Param		limit	query		int		false	"Maximum number of results"													minimum(1)	maximum(50)	default(24)
+//	@Param		visual	query		bool	false	"Also search the screenshots and fuse both rankings; false = by text only"	default(true)
+//	@Success	200		{object}	TemplateSearchResponse
+//	@Failure	400		{object}	ErrorResponse
+//	@Failure	401		{object}	ErrorResponse
+//	@Failure	503		{object}	ErrorResponse
+//	@Router		/templates/search [get]
+func (h *handlers) searchTemplates(c *echo.Context) error {
+	if h.deps.Templates == nil {
+		return errNoTemplates
+	}
+	limit, err := echo.QueryParamOr[int](c, "limit", defaultPageSize)
+	if err != nil || limit < 1 || limit > service.MaxHits {
+		return invalid("limit must be between 1 and 50")
+	}
+	// On by default: the fusion ranked better than the text alone (README, "E-mail templates").
+	visual, err := echo.QueryParamOr[bool](c, "visual", true)
+	if err != nil {
+		return invalid("visual must be true or false")
+	}
+	res, err := h.deps.Templates.Search(c.Request().Context(), c.QueryParam("q"), limit, visual)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, toTemplateSearchResponse(res))
+}
+
+// getTemplate godoc
+//
+//	@ID			getTemplate
+//	@Summary	Get one e-mail template with its full text
+//	@Tags		templates
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		id	path		string	true	"Template ID (UUID)"
+//	@Success	200	{object}	TemplateDetail
+//	@Failure	400	{object}	ErrorResponse
+//	@Failure	401	{object}	ErrorResponse
+//	@Failure	404	{object}	ErrorResponse
+//	@Failure	503	{object}	ErrorResponse
+//	@Router		/templates/{id} [get]
+func (h *handlers) getTemplate(c *echo.Context) error {
+	if h.deps.Templates == nil {
+		return errNoTemplates
+	}
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return invalid("invalid template id")
+	}
+	t, err := h.deps.Templates.Get(c.Request().Context(), id)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, TemplateDetail{
+		Template: toTemplate(t), Body: t.Template.Body, TargetAudience: t.Template.TargetAudience,
+	})
+}
+
+// similarTemplates godoc
+//
+//	@ID			similarTemplates
+//	@Summary	Find the templates most like a template, by text and screenshot
+//	@Tags		templates
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		id		path		string	true	"Template ID (UUID)"
+//	@Param		limit	query		int		false	"Maximum number of results"	minimum(1)	maximum(50)	default(24)
+//	@Success	200		{object}	TemplateSearchResponse
+//	@Failure	400		{object}	ErrorResponse
+//	@Failure	401		{object}	ErrorResponse
+//	@Failure	404		{object}	ErrorResponse
+//	@Failure	503		{object}	ErrorResponse
+//	@Router		/templates/{id}/similar [get]
+func (h *handlers) similarTemplates(c *echo.Context) error {
+	if h.deps.Templates == nil {
+		return errNoTemplates
+	}
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return invalid("invalid template id")
+	}
+	limit, err := echo.QueryParamOr[int](c, "limit", defaultPageSize)
+	if err != nil {
+		return invalid("limit must be between 1 and 50")
+	}
+	res, err := h.deps.Templates.Similar(c.Request().Context(), id, limit)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, toTemplateSearchResponse(res))
+}
+
+// compareTemplates godoc
+//
+//	@ID			compareTemplates
+//	@Summary	How similar two templates are, by text and screenshot
+//	@Tags		templates
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		id		path		string	true	"Template ID (UUID)"
+//	@Param		other	path		string	true	"The other template's ID (UUID)"
+//	@Success	200		{object}	TemplateSimilarity
+//	@Failure	400		{object}	ErrorResponse
+//	@Failure	401		{object}	ErrorResponse
+//	@Failure	404		{object}	ErrorResponse
+//	@Failure	503		{object}	ErrorResponse
+//	@Router		/templates/{id}/compare/{other} [get]
+func (h *handlers) compareTemplates(c *echo.Context) error {
+	if h.deps.Templates == nil {
+		return errNoTemplates
+	}
+	a, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return invalid("invalid template id")
+	}
+	b, err := uuid.Parse(c.Param("other"))
+	if err != nil {
+		return invalid("invalid template id")
+	}
+	m, err := h.deps.Templates.Compare(c.Request().Context(), a, b)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, toTemplateSimilarity(m))
+}
+
+// templateGroups godoc
+//
+//	@ID			templateGroups
+//	@Summary	The groups of similar templates (from `imgsearch templates analyse`), largest first
+//	@Tags		templates
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Success	200	{object}	TemplateGroupsResponse
+//	@Failure	401	{object}	ErrorResponse
+//	@Failure	503	{object}	ErrorResponse
+//	@Router		/templates/groups [get]
+func (h *handlers) templateGroups(c *echo.Context) error {
+	if h.deps.Templates == nil {
+		return errNoTemplates
+	}
+	groups, err := h.deps.Templates.Groups(c.Request().Context())
+	if err != nil {
+		return err
+	}
+	out := TemplateGroupsResponse{Groups: make([]TemplateGroup, len(groups))}
+	for i, g := range groups {
+		out.Groups[i] = TemplateGroup{
+			ID: g.Group.ID, Label: g.Group.Label, Size: g.Group.Size, Examples: toTemplateHits(g.Examples),
+		}
+	}
+	return c.JSON(http.StatusOK, out)
+}
+
+// templateGroup godoc
+//
+//	@ID			templateGroup
+//	@Summary	A page of a group's templates, the most typical first
+//	@Tags		templates
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		group	path		int	true	"Group ID"
+//	@Param		limit	query		int	false	"Page size"			minimum(1)	maximum(50)	default(24)
+//	@Param		offset	query		int	false	"Templates to skip"	minimum(0)	default(0)
+//	@Success	200		{object}	TemplatePage
+//	@Failure	400		{object}	ErrorResponse
+//	@Failure	401		{object}	ErrorResponse
+//	@Failure	503		{object}	ErrorResponse
+//	@Router		/templates/groups/{group} [get]
+func (h *handlers) templateGroup(c *echo.Context) error {
+	if h.deps.Templates == nil {
+		return errNoTemplates
+	}
+	group, err := strconv.Atoi(c.Param("group"))
+	if err != nil || group < 1 {
+		return invalid("invalid group id")
+	}
+	limit, offset, err := page(c)
+	if err != nil {
+		return err
+	}
+	hits, total, err := h.deps.Templates.GroupMembers(c.Request().Context(), group, limit, offset)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, TemplatePage{Total: total, Results: toTemplateHits(hits)})
+}
+
+// templateDuplicates godoc
+//
+//	@ID			templateDuplicates
+//	@Summary	A page of the near-duplicate templates (from `imgsearch templates analyse`), largest group first
+//	@Tags		templates
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		limit	query		int	false	"Groups per page"	minimum(1)	maximum(50)	default(24)
+//	@Param		offset	query		int	false	"Groups to skip"	minimum(0)	default(0)
+//	@Success	200		{object}	DuplicatesResponse
+//	@Failure	400		{object}	ErrorResponse
+//	@Failure	401		{object}	ErrorResponse
+//	@Failure	503		{object}	ErrorResponse
+//	@Router		/templates/duplicates [get]
+func (h *handlers) templateDuplicates(c *echo.Context) error {
+	if h.deps.Templates == nil {
+		return errNoTemplates
+	}
+	limit, offset, err := page(c)
+	if err != nil {
+		return err
+	}
+	groups, total, err := h.deps.Templates.Duplicates(c.Request().Context(), limit, offset)
+	if err != nil {
+		return err
+	}
+	out := DuplicatesResponse{Total: total, Groups: make([]DuplicateGroup, len(groups))}
+	for i, g := range groups {
+		out.Groups[i] = DuplicateGroup{Templates: toTemplateHits(g)}
+	}
+	return c.JSON(http.StatusOK, out)
+}
+
+func page(c *echo.Context) (int, int, error) {
+	limit, err := echo.QueryParamOr[int](c, "limit", defaultPageSize)
+	if err != nil {
+		return 0, 0, invalid("limit must be between 1 and 50")
+	}
+	offset, err := echo.QueryParamOr[int](c, "offset", 0)
+	if err != nil {
+		return 0, 0, invalid("offset must be a number >= 0")
+	}
+	return limit, offset, nil
+}
+
+var errNoTemplates = domain.NewError(domain.KindUnavailable, "templates_unavailable",
+	"the template search is not set up (the embedding sidecar has no text model)")
 
 // ---- admin ----
 

@@ -6,7 +6,8 @@
 
 Prototype of a text-to-image search service (German and English queries). Images live in S3, vectors in Qdrant,
 metadata and users in Postgres. A Rust sidecar computes image and text embeddings with ONNX Runtime (default model:
-SigLIP 2 Base). One Go binary serves the API and an embedded Vue frontend, and runs the indexing worker.
+SigLIP 2 Base). One Go binary serves the API and an embedded Vue frontend, and runs the indexing worker. A second
+search finds marketing e-mails in a shared template library by their text and their look (<<templates>>).
 
 toc::[]
 
@@ -35,7 +36,10 @@ task model:download                  # SigLIP 2 ONNX files into ./models
 task up                              # docker compose up --build
 ----
 
-Compose starts Postgres, runs the one-shot `migrate` service (Atlas), then the API, worker and sidecar. Traefik is
+Compose starts Postgres, runs the one-shot `migrate` service (Atlas), then the API, worker and sidecar. The object
+store for development is https://github.com/pgsty/silo[SILO] (`pgsty/silo`, pinned to a release), a fork of MinIO
+by Pigsty that keeps MinIO's S3 API, `MINIO_*` variables and data format; its maintainers call compatibility with
+upstream MinIO tools "best effort". The Go code talks to it with the MinIO client library, as it would to AWS S3. Traefik is
 the only public entry point: the app is on http://localhost:8080 (change the host port with `HTTP_PORT`). Log in
 with `AUTH_BOOTSTRAP_EMAIL` / `AUTH_BOOTSTRAP_PASSWORD`.
 
@@ -52,15 +56,15 @@ By default every port listens on `127.0.0.1`. To use the stack from other device
 ----
 HTTP_BIND_ADDR=0.0.0.0              # Traefik on all interfaces
 HTTP_PORT=80
-S3_PUBLIC_ENDPOINT=s3.example.lan   # the browser loads images from presigned URLs, so MinIO needs a name of its own
+S3_PUBLIC_ENDPOINT=s3.example.lan   # the browser loads images from presigned URLs, so the object store needs a name of its own
 S3_ACCESS_KEY=…  S3_SECRET_KEY=…    # random values instead of the development defaults
 QDRANT_API_KEY=…                    # random; Qdrant (the container) then requires the key from every client
 ----
 +
 and let a wildcard DNS record (`*.example.lan`) point at the machine. Traefik routes by host name
-(`deploy/traefik/dynamic.yml`): `s3.*` goes to MinIO, `qdrant.*` to the Qdrant dashboard
+(`deploy/traefik/dynamic.yml`): `s3.*` goes to the object store, `qdrant.*` to the Qdrant dashboard
 (`http://qdrant.example.lan/dashboard`, enter the key), every other host, including the bare IP, to the app. The direct
-ports of Postgres, RabbitMQ management, MinIO, Qdrant and the sidecar's gRPC stay on `127.0.0.1` (`DEV_BIND_ADDR`):
+ports of Postgres, RabbitMQ management, the object store, Qdrant and the sidecar's gRPC stay on `127.0.0.1` (`DEV_BIND_ADDR`):
 they only have development passwords, and gRPC has none. The stack speaks plain HTTP, so use it on a trusted network.
 Whether another device can connect also depends on the host's firewall (on Windows with Docker Desktop, the inbound
 rule for the port); that is not part of the stack.
@@ -144,7 +148,7 @@ are no globals and no DI framework.
 | Echo routes, middleware, error mapping, SPA, OpenAPI
 
 | `internal/infra/*`
-| Postgres (gorm), S3, Qdrant (REST), sidecar (gRPC), RabbitMQ
+| Postgres (gorm), S3, Qdrant (REST), sidecar (gRPC), RabbitMQ, the crawl database of the e-mail templates
 
 | `db/`
 | `schema.sql` (desired state), `migrations/` (Atlas)
@@ -158,8 +162,10 @@ are no globals and no DI framework.
 Vue 3 with PrimeVue 4 (styled mode, Aura preset with its own primary colour), Tailwind CSS 4 and motion-v for the
 animations (switched off with `prefers-reduced-motion`). German UI, light and dark theme (system setting, switch in the
 header), a tab bar at the bottom on phones. The pages: search with a masonry grid and a lightbox ("similar images",
-"more / less like this"), upload with drag and drop, paste, camera and real progress, library with infinite scroll,
-admin statistics, login. The routes are loaded on demand.
+"more / less like this"), e-mail templates (cards with the top of the screenshot, a side panel with the full
+screenshot, text, the most similar templates and a comparison with a marked one, a switch for searching by text only,
+and pages for the groups and the near-duplicates; <<templates>>), upload with drag and drop, paste, camera and
+real progress, library with infinite scroll, admin statistics, login. The routes are loaded on demand.
 
 The server sends `style-src 'self'`, which blocks the `<style>` tags PrimeVue normally adds at runtime. So the theme and
 the styles of the components in the `STYLED` list of `web/vite.config.ts` are rendered into a CSS file at build time and
@@ -243,7 +249,31 @@ Errors always look like `{"error":{"code":"…","message":"…"}}`. Protected ro
 
 | `GET /api/v1/images/{id}/similar?limit=`
 | user
-| image to image: the nearest images (Qdrant recommend), without the image itself and without a score cut-off; 404 until the image is indexed
+| image to image: the nearest images (Qdrant recommend), without the image itself; only `search.similar_min_score` applies, see <<Result cut-offs>>; 404 until the image is indexed
+
+| `GET /api/v1/templates/search?q=&limit=&visual=`
+| user
+| e-mail templates of the shared library that match the text (German or English), by text and screenshot (`visual=false`: by text only). Each hit has the subject, preheader, company, summary, categories, tags, a screenshot URL and the first 600 characters of the text, see <<templates>>
+
+| `GET /api/v1/templates/{id}`
+| user
+| one template with its full text
+
+| `GET /api/v1/templates/{id}/similar?limit=`
+| user
+| the templates most like this one, ranked by the mean of the text and the screenshot cosine; each hit has `similarity` (`score`, `text`, `image`), see <<template-similarity>>
+
+| `GET /api/v1/templates/{id}/compare/{other}`
+| user
+| how similar two templates are (`score`, `text`, `image`; `image` is absent when one has no screenshot)
+
+| `GET /api/v1/templates/groups`, `GET /api/v1/templates/groups/{group}?limit=&offset=`
+| user
+| the groups of the last `templates analyse` (label, size, four typical members), and a page of one group's templates, the most typical first
+
+| `GET /api/v1/templates/duplicates?limit=&offset=`
+| user
+| near-duplicate templates of the last `templates analyse`, in groups (largest first, each oldest first)
 
 | `GET /api/v1/admin/stats`, `POST /api/v1/admin/reindex?scope=unindexed\|all`
 | admin
@@ -312,9 +342,9 @@ variables, listed in `deploy/.env.example`.
 | = `s3.endpoint`
 | host in presigned URLs, i.e. reachable by the browser; also added to the CSP
 
-| `qdrant.url`, `qdrant.collection`
-| `\http://localhost:6333`, `images`
-|
+| `qdrant.url`, `qdrant.collection`, `qdrant.template_collection`
+| `\http://localhost:6333`, `images`, `templates`
+| the template collection holds the e-mail templates (<<templates>>)
 
 | `embedder.addr`
 | `localhost:8082`
@@ -347,6 +377,10 @@ variables, listed in `deploy/.env.example`.
 | `search.min_score`, `search.relative_score`
 | `0.07`, `0.7`
 | drop hits below this cosine similarity, or below this fraction of the best hit; `0` turns each off (see <<Search quality>>)
+
+| `search.similar_min_score`
+| `0.6`
+| "similar images" below this cosine similarity to the image are dropped; `0` turns it off (see <<Result cut-offs>>)
 
 | `search.cache_size`
 | `1000`
@@ -419,6 +453,7 @@ EMBEDDER_ADDR=embedder-gpu:8082
 QDRANT_COLLECTION=images_so400m
 SEARCH_MIN_SCORE=0.08
 SEARCH_RELATIVE_SCORE=0.7
+SEARCH_SIMILAR_MIN_SCORE=0.55
 ----
 
 then `docker compose … --profile gpu up -d embedder-gpu api worker` and `POST /api/v1/admin/reindex?scope=all`.
@@ -475,6 +510,13 @@ gate. The detector is not perfect: on single words it recognised 200 of the 223 
 such as "Wal", "Hai", "Hase", "Bett" and "Brot"; those are searched as typed, as before. It took 18 English words for
 German; the translation of most of them is the word itself. Raising the threshold to 0.7 or 0.9 loses more German than it
 saves (0.804 and 0.801). Phrases are detected better than single words.
+
+*Marian needs German capitalisation.* Typed in lowercase, 90 of the 223 German queries translated differently, often into
+nonsense ("ente" to "member state", "frosch" to "frozen", "welpe" to "whiche"). Text without case (all lower or all
+upper) is therefore detected in lowercase and translated with every word capitalised ("hund am strand" as "Hund Am
+Strand"): 193 of the 223 then translate as when written properly, and the 25 that the detector does not recognise in
+lowercase ("burg", "eis", "gans") are searched as typed. The detector must see the lowercase text: capitalised, it takes
+18 of 228 English queries for German.
 
 Through the real API with the cut-offs `0.08 / 0.7` (all 446 query texts, precision and recall pooled over what a user
 sees):
@@ -535,6 +577,27 @@ photos: two of three hits were wrong). For So400m `0.08 / 0.7` drops 12 of the 2
 that is a choice of precision over recall. Both pairs were tuned on the same B library they are reported on, so the
 figures are optimistic. Scores are cosine similarities, whose scale belongs to the model: for another model set both to
 `0` and measure first.
+
+"Similar images" compare an image with images, whose scores are much higher than those of a text: on library B the
+nearest neighbour usually scores 0.6 to 0.8. Without a floor the list always fills up to `limit`; for the only red car
+of library B So400m returned two motorcycles and a crane, then a panda (0.545) and sushi (0.544).
+`search.similar_min_score` drops that tail. Measured on library B (the share of the other images of the same topic
+among the 24 nearest neighbours, and how many of the 24 are left):
+
+[cols="2,1,1"]
+|===
+| Model, similar minimum | same topic found | neighbours left of 24
+
+| Base, off | 0.678 | 24.0
+| Base, 0.6 (default) | 0.663 | 22.1
+| So400m, off | 0.696 | 24.0
+| So400m, 0.55 (used here) | 0.677 | 22.3
+| So400m, 0.6 | 0.632 | 18.3
+|===
+
+The floor only trims the far tail. Image similarity follows colour and composition as much as the subject (the
+nearest neighbours of a yellow taxi are the other taxi, then a yellow ice cream at 0.74), and no floor separates those
+without losing many good neighbours.
 
 === Tried and not shipped
 
@@ -629,6 +692,123 @@ left out of the result. "More / less like this" reads the stored vectors of the 
 text vector against image vectors (see <<Search quality>>). The in-memory fake of the tests and the real Qdrant 1.20.2
 run the same test for both calls.
 
+[[templates]]
+== E-mail templates
+
+A shared library of marketing e-mails, for the chat that writes campaigns: "Black-Friday-Angebot" finds Black Friday
+e-mails of other brands (subject, preheader, text, categories, a screenshot) to take ideas from. Every signed-in user
+searches the same library.
+
+Import::
+`imgsearch templates import --from <URL of the crawl database>` copies the e-mails of a crawl of reallygoodemails.com
+(tables `emails`, `categories`, `tags` and their join tables; deleted e-mails are skipped) into `email_templates`. It
+is idempotent: a second run updates the content and keeps the screenshot copy and the vectors. Only what search and
+the chat need is copied. Not copied: submitter names and IDs, admin notes, Gmail message IDs and the raw HTML, which
+contains recipient addresses and personal unsubscribe links. In the copied text, e-mail addresses become `[email]` and
+the name after a greeting ("Hi Anna,") becomes `[name]`; `--mask-name "Jane Roe"` (repeatable) masks further names,
+such as the recipients of the crawled e-mails, everywhere. Names are given on the command line so that they do not end
+up in the repository. Other names stay: senders and people named in the e-mails (for example "Dave Matthews" in a
+newsletter), and names in receipts that the masking does not catch. On the crawl at hand (18,742 e-mails) the import
+took 35 seconds; 4,676 texts had an address masked, and afterwards none of the copied text fields contained an address.
+
+Indexing::
+`imgsearch templates index` (`--all` for every template again) needs the sidecar with a text model. Per template it
+copies the desktop screenshot (PNG, JPEG or GIF) from the crawl's URL into the object store (`templates/<id>.<ext>`,
+once; later runs read the copy), and computes two vectors: the text vector (bge-m3) of subject, preheader, sender, categories, tags, summary
+and text, in that order, because the model reads the first 512 tokens; and the image vector (the image model of the
+photo search) of the top square of the screenshot. The screenshots are about four times as tall as wide (680 × 2,923
+pixels on average); squeezed whole into the square input of the image model their content would be unrecognisable, so
+only the header and the hero image count. That choice was not compared with alternatives. A template whose screenshot
+cannot be read is indexed by its text only, and the next run tries the download again. The run stops at the first
+backend error and continues where it stopped when started again. The 18,742 e-mails took 15 minutes on the GPU sidecar
+(about 20 per second, the downloads included) and 6.7 GB in the object store; 19 have no screenshot and 2 downloads
+were refused (HTTP 403).
+
+Text model::
+`BAAI/bge-m3` (MIT licence, 1,024 dimensions, the official ONNX export, fp32, about 2.3 GB; `scripts/download-model.sh`
+fetches it into `models/bge-m3`). The e-mails are English; queries come in German and English. On 4,000 of the
+e-mails, with 43 queries per language built from the crawl's categories (a query is relevant to every e-mail of its
+category; the categories are noisy, so the absolute values are low):
++
+[cols="3,1,1"]
+|===
+| Model | mAP, English queries | mAP, German queries
+
+| `BAAI/bge-m3` | 0.319 | 0.313
+| `Qwen/Qwen3-Embedding-0.6B` (with the retrieval instruction) | 0.318 | 0.263
+| `intfloat/multilingual-e5-large` | 0.188 | 0.160
+|===
++
+bge-m3 and Qwen are equal in English; in German Qwen is clearly worse (-0.050, 95% interval [-0.097, -0.008]), bge-m3
+loses almost nothing, so German queries need no translation here. The text tower of SigLIP is no alternative: it is
+not trained to compare texts (<<Search quality>>). The sidecar loads the model when `DOC_MODEL_DIR` is set (relative to
+the model directory; Compose sets `bge-m3`, empty = no template search) and cuts texts at `DOC_MAX_LEN` tokens (512).
+On the 16 GB card of <<gpu>> loading it took 3.5 GB of graphics memory (6.2 to 9.7 GB in use); after indexing all
+e-mails 12.8 GB were in use, because ONNX Runtime keeps the memory a large batch once needed. On the CPU it needs about
+2.3 GB of RAM; set `DOC_MODEL_DIR=` on a sidecar that the API does not use.
+
+Search::
+The collection `qdrant.template_collection` has two named vectors per point, `text` and `image`, and the models of
+both in the payload (every search filters on them). A search embeds the query with bge-m3 for the text vectors and,
+unless `visual=false`, with the image model for the screenshot vectors (translated to English first, as in the photo
+search). Qdrant fuses both lists by reciprocal rank fusion (one query with two prefetches of at least 50 each); the
+score is then a rank score, not a cosine. There is no score cut-off: the chat decides what to use.
++
+The fusion is the default because it ranked better than the text alone. Measured through the API on all 18,742
+e-mails with the categories of the crawl as labels (average precision over the top 50; 95% interval of the difference
+from a paired bootstrap over the queries):
++
+[cols="3,1,1,2"]
+|===
+| Queries | text | text + screenshot | difference
+
+| 43 topics, English ("black friday sale") | 0.512 | 0.559 | +0.047 [+0.014, +0.079]
+| the same in German ("Black-Friday-Angebot") | 0.469 | 0.496 | +0.027 [-0.006, +0.060]
+| 6 looks, English ("dark background design", "countdown timer") | 0.077 | 0.096 | +0.019 [-0.000, +0.044]
+| the same in German | 0.043 | 0.065 | +0.022 [-0.006, +0.051]
+|===
++
+Only the English topics are a clear gain; the rest point the same way without being certain. The text vector contains
+the categories, so the topic queries partly match the labels word for word; that favours both columns alike. Looks are
+hard for both: few e-mails carry such a category (86 "Dark Mode", 47 "Illustration"), and "dark background design" got
+worse with the screenshots (0.077 to 0.067). The queries and the cut of the screenshot were chosen once, not tuned.
+
+[[template-similarity]]
+Similarity::
+Two templates are compared by the mean of their text cosine (bge-m3) and their screenshot cosine (the image model, top
+of the screenshot); without a screenshot on either side the text cosine alone counts. The drawer of a template lists
+the 12 most similar ones with all three numbers and compares it with one marked template. "Similar" in the API is a
+Qdrant search for each of the two vectors (at least 50 hits each); a template that only one search found gets its
+other cosine from a second query restricted to those IDs, then all are ranked by the mean.
++
+`imgsearch templates analyse [--groups 30] [--duplicate-min 0.95]` computes two things from all stored vectors and
+replaces the previous result (Postgres: `template_groups` and four columns of `email_templates`). It loads the vectors
+from Qdrant and computes in the process; on 18,742 e-mails it took 27 seconds on 20 CPU threads (10 s loading, 7 s for
+all pairs, 10 s for the groups).
++
+--
+* *Near-duplicates:* every pair with a similarity of at least `--duplicate-min`, linked into groups (a chain of close
+  pairs is one group); a group's key is its oldest e-mail. All pairs are compared (n²/2), which is seconds at this size
+  and would need an approximate search at ten times as many.
+* *Groups:* k-means on the joined, normalised text and screenshot vectors (their dot product is the mean of the two
+  cosines), k-means++ start with a fixed seed, so a rerun on the same vectors gives the same groups. A group is named
+  after up to three categories of the crawl that are in at least 20% of its e-mails and more frequent there than in
+  the whole library (ranked by share × log of that ratio).
+--
++
+The defaults come from looking at the data, not from a labelled evaluation: for a sample of e-mails and their nearest
+neighbour, pairs from 0.98 on were the same e-mail sent or crawled twice; from 0.95 variants of one e-mail ("3 days
+left" / "5 days left", "shipped" / "delivered"); from about 0.92 the same brand in the same design with another
+campaign; below that, mostly the same brand. 78 e-mails have a neighbour at 0.98 or more, 203 (in 101 groups) at
+0.95 or more. With 30 groups the labels are recognisable topics ("Product Sale · Discount · Black Friday", "Receipt /
+Payment · Order · Confirmation"); some topics come twice (two "Fashion · E-commerce" groups that differ in look), and
+one group can be mostly one brand when a sender has many e-mails in one style. The number of groups is a choice, not
+a measured optimum.
+
+Not settled::
+The e-mails belong to the brands that sent them, and the crawl comes from a commercial gallery. Whether they may be
+stored and shown to users (beyond inspiration) is a legal question this project does not answer.
+
 == Sidecar
 
 Models: `task model:download` fetches a SigLIP 2 ONNX export from Hugging Face. Where Hugging Face is blocked,
@@ -637,7 +817,8 @@ Models: `task model:download` fetches a SigLIP 2 ONNX export from Hugging Face. 
 queries work). It is SigLIP v1, not SigLIP 2. Run it with the sidecar settings from its header (`PAD_TOKEN_ID=1`,
 `IMAGE_SIZE=256`, `MODEL_NAME=…`); the output is about 1.4 GB.
 
-gRPC on `:8082` (`proto/embedder/v1/embedder.proto`): `GetInfo`, `EmbedImages`, `EmbedTexts`. Vectors are
+gRPC on `:8082` (`proto/embedder/v1/embedder.proto`): `GetInfo`, `EmbedImages`, `EmbedTexts`, `Translate` and
+`EmbedDocuments` (the text model of the e-mail templates, <<templates>>). Vectors are
 L2-normalized and returned in request order. A bad item (undecodable image, empty text) is reported per item and does
 not fail the batch. The Go client splits large batches by item count and bytes.
 
@@ -658,14 +839,14 @@ changes, use a new `QDRANT_COLLECTION`.
 [[gpu]]
 == GPU
 
-The `embedder-gpu` service (Compose profile `gpu`) runs the same sidecar with ONNX Runtime's CUDA provider. It needs
+The `embedder-gpu` service (Compose profile `gpu`; the CPU `embedder` is profile `cpu`) runs the same sidecar with ONNX Runtime's CUDA provider. It needs
 an NVIDIA driver that supports CUDA 13 (the `onnxruntime-gpu` 1.32 wheel), and the NVIDIA container runtime
 (Docker Desktop with WSL2 GPU support works). It publishes gRPC on `127.0.0.1:8084`; the CPU sidecar is on `8083`.
 
 [source,bash]
 ----
 docker compose -f deploy/compose.yaml --env-file deploy/.env --profile gpu up -d --build embedder-gpu
-# let api and worker use it: EMBEDDER_ADDR=embedder-gpu:8082 in deploy/.env, then `up -d api worker`
+# for good: COMPOSE_PROFILES=gpu and EMBEDDER_ADDR=embedder-gpu:8082 in deploy/.env; the CPU sidecar then stays off
 go run ./scripts/bench -addr 127.0.0.1:8084 -images DIR   # same with :8083 for the CPU
 ----
 
@@ -737,6 +918,19 @@ Run locally without Docker:
 The two-replica and Playwright tests above were run before the most recent lint refactoring; afterwards the test
 suites, a CLI smoke test (`user create`, `import`) and the recordings were repeated.
 
+* E-mail templates: the import of a crawl of 18,742 e-mails (35 s) with the masking checked by queries on the copied
+  rows, indexing of all of them through the GPU sidecar (15 minutes; 18,721 with a screenshot vector, the rest has no
+  screenshot or the download was refused), search in German and English through the API, and the comparisons in
+  <<templates>>. Tests: the service with fakes, the repository against Postgres 19, the collection against Qdrant
+  1.20.2, bge-m3 in the sidecar against the real model. The "Vorlagen" tab in headless Chromium at a desktop and a phone size
+  (search, side panel with text, switch to text only).
+
+* The switch from MinIO to SILO (`RELEASE.2026-11-12T00-00-00Z`) on the development stack: the bucket was copied with
+  `mc mirror` into a new volume (19,733 objects, 7.3 GiB; afterwards keys, sizes and ETags identical on both sides),
+  then photos and template screenshots loaded through Traefik, and the S3 adapter wrote, listed, signed, read and
+  deleted an object. The old MinIO volume was left untouched. The test suites that ran against MinIO earlier were not
+  repeated against SILO.
+
 Not verified:
 
 * Traefik: routing and the proxy healthcheck work (login, upload and search went through it), but the
@@ -765,6 +959,12 @@ From the same review, not fixed yet:
   (the reviewer was unsure; not reproduced).
 
 * Access tokens cannot be revoked before they expire (15 min). A disabled user can no longer refresh.
+* E-mail templates: import and indexing are commands, not jobs; new e-mails arrive only with another
+  `templates import` and `templates index`, and groups and duplicates only change with another `templates analyse`
+  (they are not updated when templates are indexed). The search returns at most 50 templates (the page shows 24, then
+  48).
+* The masking covers the copied text, not the screenshots: a screenshot still shows what the e-mail showed, for example
+  the recipient's name in a greeting.
 * No password reset, e-mail verification, user management API/UI or account lockout. Rate limiting is per IP with a
   fixed window (a burst of up to 2× at the window edge). HS256 with one secret and no key rotation.
 * There is no CORS and no compression (the ingress should do that).

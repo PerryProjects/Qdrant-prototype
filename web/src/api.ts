@@ -125,6 +125,92 @@ export async function renewUrl(item: { id: string; url: string }): Promise<boole
   }
 }
 
+export interface Template {
+  id: string
+  subject: string
+  preheader: string
+  company: string
+  summary: string
+  primary_category: string
+  categories: string[]
+  tags: string[]
+  tonality: string[]
+  first_cta: string
+  published_at?: string
+  // Time-limited URL of the desktop screenshot; absent when there is none.
+  screenshot_url?: string
+}
+
+export interface TemplateHit extends Template {
+  excerpt: string
+  score: number
+  // Similarity to the template the list is about (similar templates only).
+  similarity?: TemplateSimilarity
+}
+
+// How similar two templates are: cosines of the texts and of the screenshots (absent when one has none); score is
+// their mean, or the text cosine alone.
+export interface TemplateSimilarity {
+  score: number
+  text: number
+  image?: number
+}
+
+export interface TemplateGroup {
+  id: number
+  label: string
+  size: number
+  examples: TemplateHit[]
+}
+
+export interface TemplatePage {
+  total: number
+  results: TemplateHit[]
+}
+
+export interface DuplicatesResponse {
+  total: number
+  groups: { templates: TemplateHit[] }[]
+}
+
+export interface TemplateDetail extends Template {
+  body: string
+  target_audience: string
+}
+
+export interface TemplateSearchResponse {
+  query: string
+  visual: boolean
+  results: TemplateHit[]
+}
+
+// E-mail templates of the shared library; visual = false searches by text only.
+export function searchTemplates(q: string, { limit = 24, visual = true, signal }: { limit?: number; visual?: boolean; signal?: AbortSignal } = {}) {
+  const p = new URLSearchParams({ q, limit: String(limit), visual: String(visual) })
+  return authed<TemplateSearchResponse>(`/templates/search?${p}`, { signal })
+}
+
+export const getTemplate = (id: string, signal?: AbortSignal) =>
+  authed<TemplateDetail>(`/templates/${encodeURIComponent(id)}`, { signal })
+
+const tpl = (id: string) => `/templates/${encodeURIComponent(id)}`
+const page = (limit: number, offset: number) => new URLSearchParams({ limit: String(limit), offset: String(offset) })
+
+export const similarTemplates = (id: string, limit = 12, signal?: AbortSignal) =>
+  authed<TemplateSearchResponse>(`${tpl(id)}/similar?limit=${limit}`, { signal })
+
+export const compareTemplates = (a: string, b: string, signal?: AbortSignal) =>
+  authed<TemplateSimilarity>(`${tpl(a)}/compare/${encodeURIComponent(b)}`, { signal })
+
+// Groups and near-duplicates come from `imgsearch templates analyse`; empty before it ran.
+export const templateGroups = (signal?: AbortSignal) => authed<{ groups: TemplateGroup[] }>('/templates/groups', { signal })
+
+export const templateGroup = (id: number, { limit = 24, offset = 0, signal }: { limit?: number; offset?: number; signal?: AbortSignal } = {}) =>
+  authed<TemplatePage>(`/templates/groups/${id}?${page(limit, offset)}`, { signal })
+
+export const templateDuplicates = ({ limit = 24, offset = 0, signal }: { limit?: number; offset?: number; signal?: AbortSignal } = {}) =>
+  authed<DuplicatesResponse>(`/templates/duplicates?${page(limit, offset)}`, { signal })
+
 export const adminStats = () => authed<Stats>('/admin/stats')
 
 export const reindex = (scope: 'unindexed' | 'all') =>

@@ -13,6 +13,19 @@ export const router = createRouter({
   routes: [
     { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { title: 'Anmelden' } },
     { path: '/', name: 'search', component: () => import('./views/SearchView.vue'), meta: { title: 'Suche' } },
+    { path: '/templates', name: 'templates', component: () => import('./views/TemplatesView.vue'), meta: { title: 'Vorlagen' } },
+    {
+      path: '/templates/groups/:id(\\d+)?',
+      name: 'templates-groups',
+      component: () => import('./views/TemplateGroupsView.vue'),
+      meta: { title: 'Vorlagen-Gruppen' },
+    },
+    {
+      path: '/templates/duplicates',
+      name: 'templates-duplicates',
+      component: () => import('./views/TemplateDuplicatesView.vue'),
+      meta: { title: 'Doppelte Vorlagen' },
+    },
     { path: '/upload', name: 'upload', component: () => import('./views/UploadView.vue'), meta: { title: 'Hochladen' } },
     { path: '/library', name: 'library', component: () => import('./views/LibraryView.vue'), meta: { title: 'Bibliothek' } },
     {

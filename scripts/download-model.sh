@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Downloads a SigLIP 2 ONNX export and the German -> English query translation model into ./models (or $MODEL_DIR).
+# Downloads a SigLIP 2 ONNX export, the German -> English query translation model and the multilingual text model of
+# the e-mail templates into ./models (or $MODEL_DIR).
 # If Hugging Face is not reachable, scripts/convert-siglip.py builds a (SigLIP v1) model from Google's checkpoints.
 #
 # The repository and file names below were checked against onnx-community/siglip2-base-patch16-224-ONNX
@@ -22,6 +23,7 @@ pinned() {
     onnx-community/siglip2-base-patch16-224-ONNX) echo ba1f3b0843f24bc5417d38e19c37b287d719b2f4 ;;
     onnx-community/siglip2-so400m-patch14-384-ONNX) echo 8ecf3f2bbb135bec33f4bb721c11479bf6a8a254 ;;
     Xenova/opus-mt-de-en) echo 399dfd68706739fffd503f876093e455ae268a06 ;;
+    BAAI/bge-m3) echo 5617a9f61b028005a4858fdac845db406aefb181 ;;
     *) echo "No pinned revision for $1: set REVISION=<commit sha>" >&2; return 1 ;;
   esac
 }
@@ -52,6 +54,16 @@ if [ "${TRANSLATOR:-1}" != 0 ]; then
   mkdir -p "$DEST/opus-mt-de-en"
   for f in onnx/encoder_model.onnx onnx/decoder_model_merged.onnx source.spm vocab.json config.json; do
     fetch "$f" "opus-mt-de-en/$(basename "$f")"
+  done
+fi
+
+# Multilingual text model for the e-mail templates, DOC_MODEL_DIR=bge-m3 (DOC_MODEL=0 skips it; about 2.3 GB). The
+# official fp32 ONNX export; Constant_7_attr__value and model.onnx_data are external data of model.onnx.
+if [ "${DOC_MODEL:-1}" != 0 ]; then
+  BASE="https://huggingface.co/BAAI/bge-m3/resolve/$(pinned BAAI/bge-m3)"
+  mkdir -p "$DEST/bge-m3"
+  for f in onnx/model.onnx onnx/model.onnx_data onnx/Constant_7_attr__value onnx/tokenizer.json; do
+    fetch "$f" "bge-m3/$(basename "$f")"
   done
 fi
 

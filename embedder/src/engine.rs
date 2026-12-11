@@ -24,7 +24,7 @@ use tokio::sync::{oneshot, Semaphore};
 use tokio::task::JoinSet;
 
 /// Output names tried (in this order) when none is configured explicitly.
-const PREFERRED_OUTPUTS: [&str; 3] = ["image_embeds", "text_embeds", "pooler_output"];
+const PREFERRED_OUTPUTS: [&str; 4] = ["image_embeds", "text_embeds", "pooler_output", "sentence_embedding"];
 /// Items waiting for inference per tower; beyond that callers get `Overloaded`. An image waits as a
 /// 3x224x224 float tensor (about 600 KB), so the vision queue is much shorter than the text queue.
 const IMAGE_QUEUE_CAPACITY: usize = 256;
@@ -46,6 +46,9 @@ pub struct Info {
     pub max_request_bytes: usize,
     /// Empty = translation off.
     pub translation_model: String,
+    /// Multilingual text model of the e-mail templates; empty = off.
+    pub doc_model: String,
+    pub doc_dim: usize,
 }
 
 /// Errors caused by the caller's input (-> permanent) as opposed to internal failures.
@@ -245,17 +248,23 @@ struct TextRunner {
     session: Session,
     output: String,
     feeds_mask: bool,
+    /// Items shorter than the longest of a batch are padded with it (only unpadded encodings differ in length).
+    pad_id: i64,
 }
 
 impl Runner<Encoded> for TextRunner {
     fn run(&mut self, inputs: &[Encoded]) -> Result<Vec<Vec<f32>>> {
         let b = inputs.len();
-        let len = inputs[0].input_ids.len() as i64;
-        let ids: Vec<i64> = inputs.iter().flat_map(|e| e.input_ids.iter().copied()).collect();
+        let width = inputs.iter().map(|e| e.input_ids.len()).max().unwrap_or(0);
+        fn padded(v: &[i64], pad: i64, len: usize) -> impl Iterator<Item = i64> + '_ {
+            v.iter().copied().chain(std::iter::repeat_n(pad, len - v.len()))
+        }
+        let ids: Vec<i64> = inputs.iter().flat_map(|e| padded(&e.input_ids, self.pad_id, width)).collect();
+        let len = width as i64;
         let ids = Tensor::from_array(([b as i64, len], ids.into_boxed_slice()))
             .map_err(ort_err("building input_ids tensor"))?;
         let outputs = if self.feeds_mask {
-            let mask: Vec<i64> = inputs.iter().flat_map(|e| e.attention_mask.iter().copied()).collect();
+            let mask: Vec<i64> = inputs.iter().flat_map(|e| padded(&e.attention_mask, 0, width)).collect();
             let mask = Tensor::from_array(([b as i64, len], mask.into_boxed_slice()))
                 .map_err(ort_err("building attention_mask tensor"))?;
             self.session
@@ -368,7 +377,40 @@ pub struct Engine {
     encoder: TextEncoder,
     preprocess_slots: Arc<Semaphore>,
     translator: Option<Translator>,
+    docs: Option<Docs>,
     pub info: Info,
+}
+
+/// The multilingual text model of the e-mail templates: its own session, tokenizer and batcher.
+struct Docs {
+    name: String,
+    dim: usize,
+    batcher: Batcher<Encoded>,
+    encoder: TextEncoder,
+}
+
+impl Docs {
+    fn load(env: &ort::environment::Environment, dir: &std::path::Path, cfg: &Config, wait: Duration) -> Result<Self> {
+        let session = load_session(env, &dir.join("model.onnx"), cfg.intra_threads, false)?;
+        let inputs: Vec<&str> = session.inputs().iter().map(|i| i.name()).collect();
+        if inputs != ["input_ids", "attention_mask"] {
+            bail!("document model must have the inputs input_ids and attention_mask; found {inputs:?}");
+        }
+        let encoder = TextEncoder::from_file(&dir.join("tokenizer.json"), cfg.doc_max_len, false, None)?.unpadded();
+        let mut runner = TextRunner {
+            output: pick_output(&session, &Some("sentence_embedding".into()), "document model")?,
+            session,
+            feeds_mask: true,
+            pad_id: encoder.pad_id(),
+        };
+        let probe = encoder.encode("Black Friday sale")?;
+        let single = l2_normalize(runner.run(std::slice::from_ref(&probe))?.remove(0)).context("document probe")?;
+        let longer = encoder.encode("a longer second probe, so that the batch needs padding")?;
+        let batch = effective_batch("docs", cfg.max_batch_size, &mut runner, &single, probe, longer);
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let batcher = Batcher::spawn("docs", runner, batch, wait, TEXT_QUEUE_CAPACITY);
+        Ok(Self { name, dim: single.len(), batcher, encoder })
+    }
 }
 
 impl Engine {
@@ -397,12 +439,13 @@ impl Engine {
             session: vision_session,
             size: cfg.image_size as i64,
         };
+        let encoder = TextEncoder::from_file(&cfg.tokenizer, cfg.text_max_len, cfg.text_lowercase, cfg.pad_token_id)?;
         let mut text = TextRunner {
             output: pick_output(&text_session, &cfg.text_output, "text model")?,
             session: text_session,
             feeds_mask,
+            pad_id: encoder.pad_id(),
         };
-        let encoder = TextEncoder::from_file(&cfg.tokenizer, cfg.text_max_len, cfg.text_lowercase, cfg.pad_token_id)?;
 
         // Probe both towers once (single item): determines the embedding size and fails fast if the
         // towers do not agree (e.g. mismatched exports).
@@ -444,6 +487,7 @@ impl Engine {
             .transpose()?;
 
         let wait = Duration::from_millis(cfg.batch_max_wait_ms);
+        let docs = cfg.doc_model_dir.as_deref().map(|dir| Docs::load(env, dir, &cfg, wait)).transpose()?;
         let info = Info {
             model: cfg.model_name.clone(),
             dim,
@@ -460,6 +504,8 @@ impl Engine {
                 .and_then(|d| d.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            doc_model: docs.as_ref().map(|d| d.name.clone()).unwrap_or_default(),
+            doc_dim: docs.as_ref().map_or(0, |d| d.dim),
         };
         let slots = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
         Ok(Engine {
@@ -468,6 +514,7 @@ impl Engine {
             encoder,
             preprocess_slots: Arc::new(Semaphore::new(slots)),
             translator,
+            docs,
             info,
             cfg,
         })
@@ -514,28 +561,42 @@ impl Engine {
 
     /// Embeds texts; empty texts yield `BadInput`. Results are in input order.
     pub async fn embed_texts(&self, texts: Vec<String>) -> Vec<std::result::Result<Vec<f32>, EmbedError>> {
-        let n = texts.len();
-        let mut set = JoinSet::new();
-        for (i, text) in texts.into_iter().enumerate() {
-            let submitted = if text.trim().is_empty() {
-                Err(EmbedError::BadInput("text must not be empty".into()))
-            } else {
-                self.encoder.encode(&text).map_err(EmbedError::Internal).and_then(|enc| self.text.submit(enc))
-            };
-            set.spawn(async move {
-                let result = match submitted {
-                    Ok(rx) => match rx.await {
-                        Ok(Ok(v)) => Ok(v),
-                        Ok(Err(msg)) => Err(EmbedError::Internal(anyhow!(msg))),
-                        Err(_) => Err(EmbedError::Internal(anyhow!("inference thread dropped the request"))),
-                    },
-                    Err(e) => Err(e),
-                };
-                (i, result)
-            });
-        }
-        collect_in_order(n, set).await
+        embed_with(&self.encoder, &self.text, texts).await
     }
+
+    /// Embeds texts with the document model; `None` when the sidecar has none.
+    pub async fn embed_documents(&self, texts: Vec<String>) -> Option<Vec<std::result::Result<Vec<f32>, EmbedError>>> {
+        let docs = self.docs.as_ref()?;
+        Some(embed_with(&docs.encoder, &docs.batcher, texts).await)
+    }
+}
+
+async fn embed_with(
+    encoder: &TextEncoder,
+    batcher: &Batcher<Encoded>,
+    texts: Vec<String>,
+) -> Vec<std::result::Result<Vec<f32>, EmbedError>> {
+    let n = texts.len();
+    let mut set = JoinSet::new();
+    for (i, text) in texts.into_iter().enumerate() {
+        let submitted = if text.trim().is_empty() {
+            Err(EmbedError::BadInput("text must not be empty".into()))
+        } else {
+            encoder.encode(&text).map_err(EmbedError::Internal).and_then(|enc| batcher.submit(enc))
+        };
+        set.spawn(async move {
+            let result = match submitted {
+                Ok(rx) => match rx.await {
+                    Ok(Ok(v)) => Ok(v),
+                    Ok(Err(msg)) => Err(EmbedError::Internal(anyhow!(msg))),
+                    Err(_) => Err(EmbedError::Internal(anyhow!("inference thread dropped the request"))),
+                },
+                Err(e) => Err(e),
+            };
+            (i, result)
+        });
+    }
+    collect_in_order(n, set).await
 }
 
 async fn collect_in_order(

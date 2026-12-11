@@ -21,6 +21,11 @@ service Embedder {
   // unchanged with translated = false. UNIMPLEMENTED when the sidecar has no translation model
   // (InfoResponse.translation_model is empty); INVALID_ARGUMENT for empty text or more than 500 characters.
   rpc Translate(TranslateRequest) returns (TranslateResponse);
+
+  // Embeds texts (documents and search queries alike) with the multilingual text model of the e-mail templates
+  // (InfoResponse.doc_model); its vectors are not comparable with those of EmbedTexts. Per-item errors and call errors
+  // as for EmbedTexts; UNIMPLEMENTED when the sidecar has no text model.
+  rpc EmbedDocuments(EmbedTextsRequest) returns (EmbedResponse);
 }
 
 message InfoRequest {}
@@ -38,6 +43,8 @@ message InfoResponse {
   uint32 max_request_items = 8;
   uint64 max_request_bytes = 9;
   string translation_model = 10; // empty = Translate is not available
+  string doc_model = 11;         // empty = EmbedDocuments is not available
+  uint32 doc_dim = 12;
 }
 
 message EmbedImagesRequest {

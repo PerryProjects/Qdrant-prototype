@@ -35,6 +35,7 @@ const MESSAGES_DE: Record<string, string> = {
   storage_unavailable: 'Der Bildspeicher ist gerade nicht erreichbar.',
   queue_unavailable: 'Die Warteschlange ist gerade nicht erreichbar.',
   model_changed: 'Das Embedding-Modell wurde gewechselt. Die Bilder müssen neu indexiert werden.',
+  templates_unavailable: 'Die Vorlagensuche ist auf dem Server nicht eingerichtet.',
   not_ready: 'Der Dienst ist noch nicht bereit.',
   internal: 'Interner Fehler. Bitte versuche es später erneut.',
 }

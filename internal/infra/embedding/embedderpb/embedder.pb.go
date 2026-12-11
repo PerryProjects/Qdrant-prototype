@@ -71,6 +71,8 @@ type InfoResponse struct {
 	MaxRequestItems  uint32 `protobuf:"varint,8,opt,name=max_request_items,json=maxRequestItems,proto3" json:"max_request_items,omitempty"`
 	MaxRequestBytes  uint64 `protobuf:"varint,9,opt,name=max_request_bytes,json=maxRequestBytes,proto3" json:"max_request_bytes,omitempty"`
 	TranslationModel string `protobuf:"bytes,10,opt,name=translation_model,json=translationModel,proto3" json:"translation_model,omitempty"` // empty = Translate is not available
+	DocModel         string `protobuf:"bytes,11,opt,name=doc_model,json=docModel,proto3" json:"doc_model,omitempty"`                         // empty = EmbedDocuments is not available
+	DocDim           uint32 `protobuf:"varint,12,opt,name=doc_dim,json=docDim,proto3" json:"doc_dim,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -173,6 +175,20 @@ func (x *InfoResponse) GetTranslationModel() string {
 		return x.TranslationModel
 	}
 	return ""
+}
+
+func (x *InfoResponse) GetDocModel() string {
+	if x != nil {
+		return x.DocModel
+	}
+	return ""
+}
+
+func (x *InfoResponse) GetDocDim() uint32 {
+	if x != nil {
+		return x.DocDim
+	}
+	return 0
 }
 
 type EmbedImagesRequest struct {
@@ -551,7 +567,7 @@ var File_embedder_proto protoreflect.FileDescriptor
 const file_embedder_proto_rawDesc = "" +
 	"\n" +
 	"\x0eembedder.proto\x12\vembedder.v1\"\r\n" +
-	"\vInfoRequest\"\xe2\x02\n" +
+	"\vInfoRequest\"\x98\x03\n" +
 	"\fInfoResponse\x12\x14\n" +
 	"\x05model\x18\x01 \x01(\tR\x05model\x12\x10\n" +
 	"\x03dim\x18\x02 \x01(\rR\x03dim\x12\x16\n" +
@@ -565,7 +581,9 @@ const file_embedder_proto_rawDesc = "" +
 	"\x11max_request_items\x18\b \x01(\rR\x0fmaxRequestItems\x12*\n" +
 	"\x11max_request_bytes\x18\t \x01(\x04R\x0fmaxRequestBytes\x12+\n" +
 	"\x11translation_model\x18\n" +
-	" \x01(\tR\x10translationModel\",\n" +
+	" \x01(\tR\x10translationModel\x12\x1b\n" +
+	"\tdoc_model\x18\v \x01(\tR\bdocModel\x12\x17\n" +
+	"\adoc_dim\x18\f \x01(\rR\x06docDim\",\n" +
 	"\x12EmbedImagesRequest\x12\x16\n" +
 	"\x06images\x18\x01 \x03(\fR\x06images\")\n" +
 	"\x11EmbedTextsRequest\x12\x14\n" +
@@ -587,13 +605,14 @@ const file_embedder_proto_rawDesc = "" +
 	"\x04text\x18\x01 \x01(\tR\x04text\x12\x1e\n" +
 	"\n" +
 	"translated\x18\x02 \x01(\bR\n" +
-	"translated2\xac\x02\n" +
+	"translated2\xfa\x02\n" +
 	"\bEmbedder\x12>\n" +
 	"\aGetInfo\x12\x18.embedder.v1.InfoRequest\x1a\x19.embedder.v1.InfoResponse\x12J\n" +
 	"\vEmbedImages\x12\x1f.embedder.v1.EmbedImagesRequest\x1a\x1a.embedder.v1.EmbedResponse\x12H\n" +
 	"\n" +
 	"EmbedTexts\x12\x1e.embedder.v1.EmbedTextsRequest\x1a\x1a.embedder.v1.EmbedResponse\x12J\n" +
-	"\tTranslate\x12\x1d.embedder.v1.TranslateRequest\x1a\x1e.embedder.v1.TranslateResponseBZZXgithub.com/perryprojects/qdrant-prototype/internal/infra/embedding/embedderpb;embedderpbb\x06proto3"
+	"\tTranslate\x12\x1d.embedder.v1.TranslateRequest\x1a\x1e.embedder.v1.TranslateResponse\x12L\n" +
+	"\x0eEmbedDocuments\x12\x1e.embedder.v1.EmbedTextsRequest\x1a\x1a.embedder.v1.EmbedResponseBZZXgithub.com/perryprojects/qdrant-prototype/internal/infra/embedding/embedderpb;embedderpbb\x06proto3"
 
 var (
 	file_embedder_proto_rawDescOnce sync.Once
@@ -626,12 +645,14 @@ var file_embedder_proto_depIdxs = []int32{
 	2, // 3: embedder.v1.Embedder.EmbedImages:input_type -> embedder.v1.EmbedImagesRequest
 	3, // 4: embedder.v1.Embedder.EmbedTexts:input_type -> embedder.v1.EmbedTextsRequest
 	7, // 5: embedder.v1.Embedder.Translate:input_type -> embedder.v1.TranslateRequest
-	1, // 6: embedder.v1.Embedder.GetInfo:output_type -> embedder.v1.InfoResponse
-	4, // 7: embedder.v1.Embedder.EmbedImages:output_type -> embedder.v1.EmbedResponse
-	4, // 8: embedder.v1.Embedder.EmbedTexts:output_type -> embedder.v1.EmbedResponse
-	8, // 9: embedder.v1.Embedder.Translate:output_type -> embedder.v1.TranslateResponse
-	6, // [6:10] is the sub-list for method output_type
-	2, // [2:6] is the sub-list for method input_type
+	3, // 6: embedder.v1.Embedder.EmbedDocuments:input_type -> embedder.v1.EmbedTextsRequest
+	1, // 7: embedder.v1.Embedder.GetInfo:output_type -> embedder.v1.InfoResponse
+	4, // 8: embedder.v1.Embedder.EmbedImages:output_type -> embedder.v1.EmbedResponse
+	4, // 9: embedder.v1.Embedder.EmbedTexts:output_type -> embedder.v1.EmbedResponse
+	8, // 10: embedder.v1.Embedder.Translate:output_type -> embedder.v1.TranslateResponse
+	4, // 11: embedder.v1.Embedder.EmbedDocuments:output_type -> embedder.v1.EmbedResponse
+	7, // [7:12] is the sub-list for method output_type
+	2, // [2:7] is the sub-list for method input_type
 	2, // [2:2] is the sub-list for extension type_name
 	2, // [2:2] is the sub-list for extension extendee
 	0, // [0:2] is the sub-list for field type_name

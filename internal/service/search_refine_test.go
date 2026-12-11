@@ -101,17 +101,18 @@ func TestRefineRejectsTooMuchFeedback(t *testing.T) {
 	}
 }
 
-func TestSimilarRecommendsFromTheStoredVectorWithoutACutoff(t *testing.T) {
+func TestSimilarRecommendsFromTheStoredVectorWithOnlyItsOwnMinimum(t *testing.T) {
 	t.Parallel()
 	m := newMem()
-	self, other := uuid.New(), uuid.New()
-	indexed(m, self)
-	indexed(m, other)
-	m.hits = []domain.VectorHit{hit(other, 0.01)} // far below any cut-off
+	self, other, far := uuid.New(), uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{self, other, far} {
+		indexed(m, id)
+	}
+	m.hits = []domain.VectorHit{hit(other, 0.6), hit(far, 0.54)} // the search cut-offs would drop both
 
 	res, err := searchService(
 		m,
-		config.Search{MinScore: 0.5, RelativeScore: 0.9},
+		config.Search{MinScore: 0.9, RelativeScore: 0.99, SimilarMinScore: 0.55},
 	).Similar(context.Background(), me(), self, 7)
 	if err != nil || len(res.Hits) != 1 || res.Hits[0].ID != other || res.Query != self.String() {
 		t.Fatalf("%+v %v", res, err)

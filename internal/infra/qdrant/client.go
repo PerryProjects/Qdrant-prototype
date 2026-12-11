@@ -197,13 +197,17 @@ func (c *Client) ensureCollection(ctx context.Context, dim int, lostRace bool) e
 	}
 	// Creating an index that exists is a no-op, so collections from before the owner field get it too. The owner index
 	// is a tenant index: Qdrant keeps each owner's points together, so a filtered search reads only that owner's data.
-	for _, idx := range []map[string]any{
-		{"field_name": payloadModel, "field_schema": "keyword"},
-		{"field_name": payloadOwner, "field_schema": map[string]any{"type": "keyword", "is_tenant": true}},
-	} {
-		if err = c.do(ctx, http.MethodPut, c.path("/index?wait=true"), idx, nil); err != nil {
-			return fmt.Errorf("creating payload index: %w", err)
-		}
+	if err = c.createIndex(ctx, payloadModel, "keyword"); err != nil {
+		return err
+	}
+	return c.createIndex(ctx, payloadOwner, map[string]any{"type": "keyword", "is_tenant": true})
+}
+
+// createIndex creates a payload index; one that exists already is left as it is.
+func (c *Client) createIndex(ctx context.Context, field string, schema any) error {
+	idx := map[string]any{"field_name": field, "field_schema": schema}
+	if err := c.do(ctx, http.MethodPut, c.path("/index?wait=true"), idx, nil); err != nil {
+		return fmt.Errorf("creating payload index: %w", err)
 	}
 	return nil
 }
@@ -224,28 +228,57 @@ func (c *Client) UpsertBatch(ctx context.Context, points []domain.VectorPoint) e
 	return c.do(ctx, http.MethodPut, c.path("/points?wait=true"), map[string]any{"points": pts}, nil)
 }
 
+// matching is a filter that requires each payload field to have the given value.
+func matching(fieldValues ...string) map[string]any {
+	must := make([]map[string]any, 0, len(fieldValues)/2) //nolint:mnd // pairs
+	for i := 0; i+1 < len(fieldValues); i += 2 {
+		must = append(must, map[string]any{"key": fieldValues[i], "match": map[string]any{"value": fieldValues[i+1]}})
+	}
+	return map[string]any{"must": must}
+}
+
 // scopeFilter restricts a query to the vectors of the scope's model and owner and leaves out the points `exclude`.
 func scopeFilter(scope domain.VectorScope, exclude ...string) map[string]any {
-	f := map[string]any{
-		"must": []map[string]any{
-			{"key": payloadModel, "match": map[string]any{"value": scope.Model}},
-			{"key": payloadOwner, "match": map[string]any{"value": scope.Owner}},
-		},
-	}
+	f := matching(payloadModel, scope.Model, payloadOwner, scope.Owner)
 	if len(exclude) > 0 {
-		f["must_not"] = []map[string]any{{"has_id": exclude}}
+		f["must_not"] = []map[string]any{hasID(exclude...)}
 	}
 	return f
 }
 
+// hasID is a filter condition that matches the given points.
+func hasID(ids ...string) map[string]any { return map[string]any{"has_id": ids} }
+
+// pointsRequest reads points by ID, or (with Limit) scrolls through them; never with their payload.
+type pointsRequest struct {
+	IDs         []string       `json:"ids,omitempty"`
+	WithVector  any            `json:"with_vector"`
+	WithPayload bool           `json:"with_payload"`
+	Limit       int            `json:"limit,omitempty"`
+	Filter      map[string]any `json:"filter,omitempty"`
+	Offset      any            `json:"offset,omitempty"`
+}
+
+// queryRequest is a Query API request (or one of its prefetches).
+type queryRequest struct {
+	Prefetch []queryRequest `json:"prefetch,omitempty"`
+	Query    any            `json:"query"`
+	Using    string         `json:"using,omitempty"` // the named vector; "" = the unnamed one
+	Limit    int            `json:"limit"`
+	Filter   map[string]any `json:"filter,omitempty"`
+}
+
 // query runs one Query API request and returns the hits (IDs and scores only).
 func (c *Client) query(ctx context.Context, query any, limit int, filter map[string]any) ([]domain.VectorHit, error) {
-	req := map[string]any{
-		"query":        query,
-		"limit":        limit,
-		"with_payload": false, // the ID is all we need
-		"filter":       filter,
-	}
+	return c.run(ctx, queryRequest{Query: query, Limit: limit, Filter: filter})
+}
+
+func (c *Client) run(ctx context.Context, q queryRequest) ([]domain.VectorHit, error) {
+	req := struct {
+		queryRequest
+
+		WithPayload bool `json:"with_payload"` // false: the ID is all we need
+	}{queryRequest: q}
 	var resp struct {
 		Result struct {
 			Points []struct {
@@ -288,7 +321,7 @@ func (c *Client) Recommend(
 
 // Vectors returns the stored vectors of the given points. Unknown IDs are missing from the result.
 func (c *Client) Vectors(ctx context.Context, ids []string) (map[string][]float32, error) {
-	req := map[string]any{"ids": ids, "with_vector": true, "with_payload": false}
+	req := pointsRequest{IDs: ids, WithVector: true}
 	var resp struct {
 		Result []struct {
 			ID     string    `json:"id"`

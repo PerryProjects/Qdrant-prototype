@@ -44,11 +44,15 @@ type Container struct {
 	// NeedEmbedder); nil otherwise.
 	Translator service.QueryTranslator
 	Vectors    *qdrant.Client
-	Publisher  *rabbitmq.Publisher
+	// TemplateVectors is the collection of the e-mail templates; nil when the sidecar has no document model.
+	TemplateVectors *qdrant.Client
+	Publisher       *rabbitmq.Publisher
 
-	// Model and Dim are what the embedding sidecar reported at startup (only with NeedEmbedder).
-	Model string
-	Dim   int
+	// Model and Dim are what the embedding sidecar reported at startup (only with NeedEmbedder); DocModel is its
+	// multilingual text model for the e-mail templates ("" = none).
+	Model    string
+	Dim      int
+	DocModel string
 
 	closers []func()
 }
@@ -136,6 +140,19 @@ func (c *Container) openEmbedder(ctx context.Context) error {
 		return err
 	}
 	log.Infow("embedding backend ready", "model", c.Model, "dim", c.Dim, "collection", cfg.Qdrant.Collection)
+	if info.DocModel == "" {
+		return nil
+	}
+	tcfg := cfg.Qdrant
+	tcfg.Collection = tcfg.TemplateCollection
+	c.TemplateVectors, c.DocModel = qdrant.New(tcfg), info.DocModel
+	ensureT := func(ctx context.Context) error {
+		return c.TemplateVectors.EnsureTemplateCollection(ctx, info.DocDim, c.Dim)
+	}
+	if err = retry(ctx, log, "qdrant", defaultWaitTimeout, ensureT); err != nil {
+		return err
+	}
+	log.Infow("e-mail templates on", "text_model", info.DocModel, "collection", tcfg.Collection)
 	return nil
 }
 
@@ -203,6 +220,32 @@ func (c *Container) Search() *service.Search {
 	}, c.Config.Search, c.Config.S3.PresignTTL)
 }
 
+// Templates builds the template search (needs NeedPostgres, NeedS3, NeedEmbedder); nil without a document model.
+func (c *Container) Templates() *service.Templates {
+	if c.TemplateVectors == nil {
+		return nil
+	}
+	return service.NewTemplates(service.TemplateDeps{
+		Docs: c.Embedder, DocModel: c.DocModel, Vectors: c.TemplateVectors, Templates: c.Store.Templates(),
+		Blobs: c.Blobs, Images: c.Search(), Log: c.Log,
+	}, c.Config.S3.PresignTTL)
+}
+
+// TemplateIndexer builds the template indexer (needs NeedPostgres, NeedS3, NeedEmbedder with a document model).
+func (c *Container) TemplateIndexer() *service.TemplateIndexer {
+	return service.NewTemplateIndexer(service.TemplateIndexerDeps{
+		Store: c.Store.Templates(), Blobs: c.Blobs, Docs: c.Embedder, Images: c.Embedder, Vectors: c.TemplateVectors,
+		HTTP: service.NewScreenshotClient(), Log: c.Log, TextModel: c.DocModel, ImageModel: c.Model,
+	})
+}
+
+// TemplateAnalyser builds the duplicate and group analysis (needs NeedPostgres, NeedEmbedder with a document model).
+func (c *Container) TemplateAnalyser() *service.TemplateAnalyser {
+	return &service.TemplateAnalyser{
+		Vectors: c.TemplateVectors, Store: c.Store.Templates(), Log: c.Log, TextModel: c.DocModel,
+	}
+}
+
 // Admin builds the operator use cases (needs NeedPostgres, NeedRabbitMQ).
 func (c *Container) Admin() *service.Admin {
 	return &service.Admin{Repo: c.Store.Images(), Queue: c.Publisher}
@@ -228,10 +271,14 @@ func (c *Container) RESTServer(frontend fs.FS) (*rest.Server, error) {
 		return nil, err
 	}
 	cfg := c.Config
-	return rest.New(rest.Deps{
+	deps := rest.Deps{
 		Log: c.Log, Auth: authSvc, Tokens: issuer, Images: c.Images(), Search: c.Search(), Admin: c.Admin(),
 		Limiter: c.Store.RateLimits(), Ready: c.Store.Ping, Frontend: frontend,
-	}, cfg.HTTP, cfg.Auth, c.imageOrigin())
+	}
+	if t := c.Templates(); t != nil { // a nil *Templates in the interface would not be nil
+		deps.Templates = t
+	}
+	return rest.New(deps, cfg.HTTP, cfg.Auth, c.imageOrigin())
 }
 
 // imageOrigin is the origin of the presigned image URLs, for the Content-Security-Policy.

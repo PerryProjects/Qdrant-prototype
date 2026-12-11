@@ -29,7 +29,7 @@ func main() {
 		FieldNullable: true, // nullable columns become pointers
 	})
 	g.UseDB(db)
-	g.WithImportPkgPath("github.com/google/uuid")
+	g.WithImportPkgPath("github.com/google/uuid", "gorm.io/datatypes")
 	g.WithDataTypeMap(map[string]func(gorm.ColumnType) string{
 		"uuid": func(gorm.ColumnType) string { return "uuid.UUID" },
 	})
@@ -37,6 +37,12 @@ func main() {
 		g.GenerateModel("users"),
 		g.GenerateModel("refresh_tokens"),
 		g.GenerateModel("images"),
+		g.GenerateModel("email_templates",
+			gen.FieldType("categories", "datatypes.JSONSlice[string]"),
+			gen.FieldType("tags", "datatypes.JSONSlice[string]"),
+			gen.FieldType("tonality", "datatypes.JSONSlice[string]"),
+		),
+		g.GenerateModel("template_groups"),
 		// gen cuts the column default at the "::" of its cast; GORM only needs to know that there is one (it then
 		// leaves a zero window_start out of the INSERT, so the database clock picks the window).
 		g.GenerateModel("rate_limits", gen.FieldGORMTag("window_start", func(tag field.GormTag) field.GormTag {

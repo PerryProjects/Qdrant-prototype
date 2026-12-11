@@ -140,3 +140,138 @@ type ReindexResponse struct {
 	Enqueued int    `json:"enqueued"`
 	Scope    string `json:"scope"    enums:"unindexed,all"`
 }
+
+// Template is an e-mail template of the shared library.
+type Template struct {
+	ID              string     `json:"id"`
+	Subject         string     `json:"subject"`
+	Preheader       string     `json:"preheader"`
+	Company         string     `json:"company"`
+	Summary         string     `json:"summary"`
+	PrimaryCategory string     `json:"primary_category"`
+	Categories      []string   `json:"categories"`
+	Tags            []string   `json:"tags"`
+	Tonality        []string   `json:"tonality"`
+	FirstCTA        string     `json:"first_cta"`
+	PublishedAt     *time.Time `json:"published_at,omitempty"`
+	// ScreenshotURL is a time-limited URL of the desktop screenshot; absent when there is none.
+	ScreenshotURL string `json:"screenshot_url,omitempty"`
+}
+
+// TemplateHit is one result of a template search.
+type TemplateHit struct {
+	Template
+
+	// Excerpt is the beginning of the e-mail's text.
+	Excerpt string `json:"excerpt"`
+	// Score: cosine similarity for a text search; a fused rank score (reciprocal rank fusion) with visual=true; the
+	// similarity for similar templates and duplicates; the closeness to the group's centre for a group's members.
+	// Higher is better either way.
+	Score float32 `json:"score"`
+	// Similarity to the template the list is about (similar templates only).
+	Similarity *TemplateSimilarity `json:"similarity,omitempty"`
+}
+
+// TemplateSimilarity is how similar two templates are.
+type TemplateSimilarity struct {
+	// Score is the mean of Text and Image, or Text when one of the two has no screenshot.
+	Score float32 `json:"score"`
+	// Text is the cosine similarity of the texts (multilingual text model).
+	Text float32 `json:"text"`
+	// Image is the cosine similarity of the screenshots (image model); absent when one has none.
+	Image *float32 `json:"image,omitempty"`
+}
+
+// TemplateGroup is a group of similar templates found by the analysis.
+type TemplateGroup struct {
+	ID int `json:"id"`
+	// Label names the most telling categories of its members.
+	Label string `json:"label"`
+	Size  int    `json:"size"`
+	// Examples are its most typical members.
+	Examples []TemplateHit `json:"examples"`
+}
+
+// TemplateGroupsResponse lists the groups, largest first; empty before the first analysis.
+type TemplateGroupsResponse struct {
+	Groups []TemplateGroup `json:"groups"`
+}
+
+// TemplatePage is a page of templates and how many there are in all.
+type TemplatePage struct {
+	Total   int64         `json:"total"`
+	Results []TemplateHit `json:"results"`
+}
+
+// DuplicateGroup is a set of near-duplicate templates, oldest first.
+type DuplicateGroup struct {
+	Templates []TemplateHit `json:"templates"`
+}
+
+// DuplicatesResponse is a page of the near-duplicate groups (largest first) and how many there are.
+type DuplicatesResponse struct {
+	Total  int64            `json:"total"`
+	Groups []DuplicateGroup `json:"groups"`
+}
+
+// TemplateSearchResponse lists the best matching templates, best first.
+type TemplateSearchResponse struct {
+	Query string `json:"query"`
+	// Visual reports whether the screenshots were searched too.
+	Visual  bool          `json:"visual"`
+	Results []TemplateHit `json:"results"`
+}
+
+// TemplateDetail is one template with its full text.
+type TemplateDetail struct {
+	Template
+
+	Body           string `json:"body"`
+	TargetAudience string `json:"target_audience"`
+}
+
+const excerptRunes = 600
+
+func toTemplate(h service.TemplateHit) Template {
+	t := h.Template
+	return Template{
+		ID: t.ID.String(), Subject: t.Subject, Preheader: t.Preheader, Company: t.Company, Summary: t.Summary,
+		PrimaryCategory: t.PrimaryCategory, Categories: nonNil(t.Categories), Tags: nonNil(t.Tags),
+		Tonality: nonNil(t.Tonality), FirstCTA: t.FirstCTA, PublishedAt: t.PublishedAt, ScreenshotURL: h.ScreenshotURL,
+	}
+}
+
+func toTemplateSearchResponse(r service.TemplateResult) TemplateSearchResponse {
+	return TemplateSearchResponse{Query: r.Query, Visual: r.Visual, Results: toTemplateHits(r.Hits)}
+}
+
+func toTemplateHits(hs []service.TemplateHit) []TemplateHit {
+	out := make([]TemplateHit, len(hs))
+	for i, h := range hs {
+		excerpt := []rune(h.Template.Body)
+		if len(excerpt) > excerptRunes {
+			excerpt = append(excerpt[:excerptRunes], '…')
+		}
+		out[i] = TemplateHit{Template: toTemplate(h), Excerpt: string(excerpt), Score: h.Score}
+		if h.Similarity != nil {
+			sim := toTemplateSimilarity(*h.Similarity)
+			out[i].Similarity = &sim
+		}
+	}
+	return out
+}
+
+func toTemplateSimilarity(m domain.TemplateMatch) TemplateSimilarity {
+	out := TemplateSimilarity{Score: m.Score(), Text: m.Text}
+	if m.HasImage {
+		out.Image = &m.Image
+	}
+	return out
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}

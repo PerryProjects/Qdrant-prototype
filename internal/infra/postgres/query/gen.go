@@ -16,38 +16,46 @@ import (
 )
 
 var (
-	Q            = new(Query)
-	Image        *image
-	RateLimit    *rateLimit
-	RefreshToken *refreshToken
-	User         *user
+	Q             = new(Query)
+	EmailTemplate *emailTemplate
+	Image         *image
+	RateLimit     *rateLimit
+	RefreshToken  *refreshToken
+	TemplateGroup *templateGroup
+	User          *user
 )
 
 func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	*Q = *Use(db, opts...)
+	EmailTemplate = &Q.EmailTemplate
 	Image = &Q.Image
 	RateLimit = &Q.RateLimit
 	RefreshToken = &Q.RefreshToken
+	TemplateGroup = &Q.TemplateGroup
 	User = &Q.User
 }
 
 func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 	return &Query{
-		db:           db,
-		Image:        newImage(db, opts...),
-		RateLimit:    newRateLimit(db, opts...),
-		RefreshToken: newRefreshToken(db, opts...),
-		User:         newUser(db, opts...),
+		db:            db,
+		EmailTemplate: newEmailTemplate(db, opts...),
+		Image:         newImage(db, opts...),
+		RateLimit:     newRateLimit(db, opts...),
+		RefreshToken:  newRefreshToken(db, opts...),
+		TemplateGroup: newTemplateGroup(db, opts...),
+		User:          newUser(db, opts...),
 	}
 }
 
 type Query struct {
 	db *gorm.DB
 
-	Image        image
-	RateLimit    rateLimit
-	RefreshToken refreshToken
-	User         user
+	EmailTemplate emailTemplate
+	Image         image
+	RateLimit     rateLimit
+	RefreshToken  refreshToken
+	TemplateGroup templateGroup
+	User          user
 }
 
 func (q *Query) Available() bool { return q.db != nil }
@@ -56,11 +64,13 @@ func (q *Query) UnderlyingDB() *gorm.DB { return q.db }
 
 func (q *Query) clone(db *gorm.DB) *Query {
 	return &Query{
-		db:           db,
-		Image:        q.Image.clone(db),
-		RateLimit:    q.RateLimit.clone(db),
-		RefreshToken: q.RefreshToken.clone(db),
-		User:         q.User.clone(db),
+		db:            db,
+		EmailTemplate: q.EmailTemplate.clone(db),
+		Image:         q.Image.clone(db),
+		RateLimit:     q.RateLimit.clone(db),
+		RefreshToken:  q.RefreshToken.clone(db),
+		TemplateGroup: q.TemplateGroup.clone(db),
+		User:          q.User.clone(db),
 	}
 }
 
@@ -74,27 +84,33 @@ func (q *Query) WriteDB() *Query {
 
 func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 	return &Query{
-		db:           db,
-		Image:        q.Image.replaceDB(db),
-		RateLimit:    q.RateLimit.replaceDB(db),
-		RefreshToken: q.RefreshToken.replaceDB(db),
-		User:         q.User.replaceDB(db),
+		db:            db,
+		EmailTemplate: q.EmailTemplate.replaceDB(db),
+		Image:         q.Image.replaceDB(db),
+		RateLimit:     q.RateLimit.replaceDB(db),
+		RefreshToken:  q.RefreshToken.replaceDB(db),
+		TemplateGroup: q.TemplateGroup.replaceDB(db),
+		User:          q.User.replaceDB(db),
 	}
 }
 
 type queryCtx struct {
-	Image        IImageDo
-	RateLimit    IRateLimitDo
-	RefreshToken IRefreshTokenDo
-	User         IUserDo
+	EmailTemplate IEmailTemplateDo
+	Image         IImageDo
+	RateLimit     IRateLimitDo
+	RefreshToken  IRefreshTokenDo
+	TemplateGroup ITemplateGroupDo
+	User          IUserDo
 }
 
 func (q *Query) WithContext(ctx context.Context) *queryCtx {
 	return &queryCtx{
-		Image:        q.Image.WithContext(ctx),
-		RateLimit:    q.RateLimit.WithContext(ctx),
-		RefreshToken: q.RefreshToken.WithContext(ctx),
-		User:         q.User.WithContext(ctx),
+		EmailTemplate: q.EmailTemplate.WithContext(ctx),
+		Image:         q.Image.WithContext(ctx),
+		RateLimit:     q.RateLimit.WithContext(ctx),
+		RefreshToken:  q.RefreshToken.WithContext(ctx),
+		TemplateGroup: q.TemplateGroup.WithContext(ctx),
+		User:          q.User.WithContext(ctx),
 	}
 }
 

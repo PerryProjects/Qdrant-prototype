@@ -42,6 +42,8 @@ fn config() -> Config {
         translate_model_dir: None,
         german_threshold: 0.5,
         translate_threads: 1,
+        doc_model_dir: None,
+        doc_max_len: 512,
     }
 }
 

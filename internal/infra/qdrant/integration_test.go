@@ -3,6 +3,7 @@ package qdrant_test
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"os"
 	"strings"
@@ -112,4 +113,92 @@ func call(t *testing.T, method, url, key string) []byte {
 		t.Logf("%s %s: decoding the response: %v", method, url, err)
 	}
 	return body
+}
+
+// The template collection against a real Qdrant (same environment variables as above).
+func TestTemplatesAgainstRealQdrant(t *testing.T) {
+	t.Parallel()
+	url, key := os.Getenv("TEST_QDRANT_URL"), os.Getenv("TEST_QDRANT_API_KEY")
+	if url == "" {
+		t.Skip("TEST_QDRANT_URL not set")
+	}
+	url = strings.TrimRight(url, "/")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	name := "it-tpl-" + uuid.NewString()[:8]
+	t.Cleanup(func() { call(t, http.MethodDelete, url+"/collections/"+name, key) })
+	c := qdrant.New(config.Qdrant{URL: url, Collection: name, APIKey: key})
+
+	if err := c.EnsureTemplateCollection(ctx, 3, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.EnsureTemplateCollection(ctx, 3, 2); err != nil {
+		t.Fatalf("second call must succeed: %v", err)
+	}
+	if err := c.EnsureTemplateCollection(ctx, 4, 2); err == nil {
+		t.Fatal("a different text size must be rejected")
+	}
+	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	err := c.UpsertTemplates(ctx, []domain.TemplatePoint{
+		{ID: ids[0], Text: []float32{1, 0, 0}, Image: []float32{0, 1}, TextModel: "t", ImageModel: "i"},
+		{ID: ids[1], Text: []float32{0.6, 0.8, 0}, Image: []float32{1, 0}, TextModel: "t", ImageModel: "i"},
+		{ID: ids[2], Text: []float32{0.9, 0.1, 0}, TextModel: "t", ImageModel: "i"}, // no screenshot
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits, err := c.SearchTemplates(ctx, qdrant.TemplateQuery{Text: []float32{1, 0, 0}, TextModel: "t", Limit: 5})
+	if err != nil || len(hits) != 3 || hits[0].ID != ids[0] || hits[1].ID != ids[2] {
+		t.Fatalf("text search: %+v %v", hits, err)
+	}
+	if hits, err = c.SearchTemplates(
+		ctx,
+		qdrant.TemplateQuery{Text: []float32{1, 0, 0}, TextModel: "other", Limit: 5},
+	); err != nil ||
+		len(hits) != 0 {
+		t.Fatalf("another text model must find nothing: %+v %v", hits, err)
+	}
+	// Fused: ids[1] is second by text and first by image, ids[0] first by text and second by image.
+	hits, err = c.SearchTemplates(ctx, qdrant.TemplateQuery{
+		Text: []float32{0.7, 0.7, 0}, TextModel: "t", Image: []float32{1, 0}, ImageModel: "i", Limit: 5,
+	})
+	if err != nil || len(hits) != 3 || hits[0].ID != ids[1] {
+		t.Fatalf("fused search: %+v %v", hits, err)
+	}
+
+	checkTemplateNeighbours(ctx, t, c, ids)
+}
+
+// checkTemplateNeighbours checks the vector reads of the template collection that TestTemplatesAgainstRealQdrant
+// filled.
+func checkTemplateNeighbours(ctx context.Context, t *testing.T, c *qdrant.Client, ids []string) {
+	t.Helper()
+	pts, err := c.TemplatePoints(ctx, []string{ids[0], ids[2], uuid.NewString()})
+	if err != nil || len(pts) != 2 || len(pts[ids[0]].Image) != 2 || pts[ids[2]].Image != nil {
+		t.Fatalf("points: %+v %v", pts, err)
+	}
+	all, err := c.AllTemplatePoints(ctx, "t")
+	if err != nil || len(all) != 3 {
+		t.Fatalf("all points: %+v %v", all, err)
+	}
+	src := pts[ids[0]]
+	src.TextModel, src.ImageModel = "t", "i"
+	near, err := c.TemplateNeighbours(ctx, src, 1) // depth 1: each leg finds one, the other cosine is filled in
+	if err != nil || len(near) != 2 {
+		t.Fatalf("neighbours: %+v %v", near, err)
+	}
+	for _, m := range near {
+		switch m.ID {
+		case ids[1]: // second by text (0.6), first by screenshot (0)
+			if math.Abs(float64(m.Text)-0.6) > 1e-3 || !m.HasImage {
+				t.Fatalf("%+v", m)
+			}
+		case ids[2]: // first by text, no screenshot
+			if m.Text < 0.99 || m.HasImage {
+				t.Fatalf("%+v", m)
+			}
+		default:
+			t.Fatalf("the template itself must not be its neighbour: %+v", near)
+		}
+	}
 }

@@ -21,11 +21,18 @@ fn translator() -> Option<Translator> {
 #[tokio::test]
 async fn selftest() {
     let Some(t) = translator() else { return };
-    for (german, key) in [("Hund am Strand", "beach"), ("Segelboot auf dem Meer", "sea")] {
+    // Typed without case ("welpe" once became "whiche").
+    for (german, key) in [
+        ("Hund am Strand", "beach"),
+        ("Segelboot auf dem Meer", "sea"),
+        ("welpe", "pupp"),
+        ("ENTE", "duck"),
+        ("hund am strand", "beach"),
+    ] {
         let english = t.translate(german.into()).await.unwrap();
         assert!(english.as_deref().is_some_and(|e| e.contains(key)), "{german:?} -> {english:?}");
     }
-    for text in ["red sports car", "barn", "deer"] {
+    for text in ["red sports car", "barn", "deer", "RED SPORTS CAR"] {
         assert_eq!(t.translate(text.into()).await.unwrap(), None, "{text:?} must not be translated");
     }
 }

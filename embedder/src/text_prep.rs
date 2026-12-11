@@ -1,5 +1,6 @@
 //! Text tokenization: optional lowercasing, tokenizer-defined special tokens, truncation
-//! that keeps the closing special token, and right-padding to a fixed length.
+//! that keeps the closing special token, and right-padding to a fixed length (or none: the runner then pads a batch
+//! to its longest item).
 
 use anyhow::{anyhow, Result};
 use std::path::Path;
@@ -10,6 +11,7 @@ pub struct TextEncoder {
     max_len: usize,
     lowercase: bool,
     pad_id: i64,
+    fixed: bool,
 }
 
 pub struct Encoded {
@@ -34,7 +36,17 @@ impl TextEncoder {
             .or_else(|| tokenizer.token_to_id("<pad>"))
             .or_else(|| tokenizer.get_padding().map(|p| p.pad_id))
             .unwrap_or(0);
-        Ok(Self { tokenizer, max_len, lowercase, pad_id: pad_id as i64 })
+        Ok(Self { tokenizer, max_len, lowercase, pad_id: pad_id as i64, fixed: true })
+    }
+
+    /// Leaves encodings at their own length (at most max_len) instead of padding them to max_len.
+    pub fn unpadded(mut self) -> Self {
+        self.fixed = false;
+        self
+    }
+
+    pub fn pad_id(&self) -> i64 {
+        self.pad_id
     }
 
     pub fn encode(&self, text: &str) -> Result<Encoded> {
@@ -44,8 +56,10 @@ impl TextEncoder {
         ids.truncate(self.max_len);
         let real = ids.len();
         let mut mask = vec![1i64; real];
-        ids.resize(self.max_len, self.pad_id);
-        mask.resize(self.max_len, 0);
+        if self.fixed {
+            ids.resize(self.max_len, self.pad_id);
+            mask.resize(self.max_len, 0);
+        }
         Ok(Encoded { input_ids: ids, attention_mask: mask })
     }
 }
@@ -98,6 +112,14 @@ mod tests {
         let r = e.encode("hund katze dog hund hund").unwrap();
         assert_eq!(r.input_ids, vec![3, 4, 2]);
         assert_eq!(r.attention_mask, vec![1, 1, 1]);
+    }
+
+    #[test]
+    fn unpadded_keeps_the_length() {
+        let e = TextEncoder::new(tiny(), 6, true, None).unwrap().unpadded();
+        let r = e.encode("hund").unwrap();
+        assert_eq!(r.input_ids, vec![3, 2]);
+        assert_eq!(r.attention_mask, vec![1, 1]);
     }
 
     #[test]

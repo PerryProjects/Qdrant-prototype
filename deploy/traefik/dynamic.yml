@@ -2,7 +2,7 @@
 # the Docker provider would need the Docker socket inside the proxy container, which is root on the host.
 #
 # Routing is by host name, whatever the domain is (a wildcard DNS record such as *.example.lan works):
-#   s3.*      MinIO. The browser loads the images from presigned URLs, so S3_PUBLIC_ENDPOINT must be this name
+#   s3.*      the object store (SILO). The browser loads the images from presigned URLs, so S3_PUBLIC_ENDPOINT must be this name
 #             (plus the port if HTTP_PORT is not 80), e.g. S3_PUBLIC_ENDPOINT=s3.example.lan
 #   qdrant.*  Qdrant REST API and dashboard (/dashboard); send the key from QDRANT_API_KEY
 #   anything else (the machine's IP, localhost, imgsearch.*) the app
@@ -32,7 +32,7 @@ http:
     s3:
       loadBalancer:
         servers:
-          - url: http://minio:9000
+          - url: http://silo:9000
     qdrant:
       loadBalancer:
         servers:

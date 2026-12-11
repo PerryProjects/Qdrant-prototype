@@ -16,11 +16,12 @@ x-embedder-env: &embedder-env
   MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-16}
   BATCH_MAX_WAIT_MS: ${BATCH_MAX_WAIT_MS:-5}
   TRANSLATE_MODEL_DIR: ${TRANSLATE_MODEL_DIR-opus-mt-de-en} # set but empty = no translation
+  DOC_MODEL_DIR: ${DOC_MODEL_DIR-bge-m3} # text model of the e-mail templates; set but empty = no template search
 
 x-app-env: &app-env
   POSTGRES_URL: postgres://app:${POSTGRES_PASSWORD}@postgres:5432/images
   RABBITMQ_URL: amqp://app:${RABBITMQ_PASSWORD}@rabbitmq:5672/
-  S3_ENDPOINT: minio:9000
+  S3_ENDPOINT: silo:9000
   S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-localhost:9000}
   S3_ACCESS_KEY: ${S3_ACCESS_KEY}
   S3_SECRET_KEY: ${S3_SECRET_KEY}
@@ -28,6 +29,7 @@ x-app-env: &app-env
   QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333} # Qdrant Cloud: set QDRANT_URL and QDRANT_API_KEY in deploy/.env
   QDRANT_API_KEY: ${QDRANT_API_KEY:-}
   QDRANT_COLLECTION: ${QDRANT_COLLECTION:-images}
+  QDRANT_TEMPLATE_COLLECTION: ${QDRANT_TEMPLATE_COLLECTION:-templates}
   EMBEDDER_ADDR: ${EMBEDDER_ADDR:-embedder:8082}
   LOG_LEVEL: ${LOG_LEVEL:-info}
 
@@ -81,14 +83,17 @@ services:
       AUTH_BOOTSTRAP_PASSWORD: ${AUTH_BOOTSTRAP_PASSWORD:-}
       SEARCH_MIN_SCORE: ${SEARCH_MIN_SCORE:-} # empty = the built-in default
       SEARCH_RELATIVE_SCORE: ${SEARCH_RELATIVE_SCORE:-}
+      SEARCH_SIMILAR_MIN_SCORE: ${SEARCH_SIMILAR_MIN_SCORE:-}
     expose: ["8080"] # reachable through Traefik only
     stop_grace_period: 30s # http.shutdown_timeout is 20 s; Docker's default of 10 s would cut the draining short
     depends_on:
       migrate: { condition: service_completed_successfully }
       rabbitmq: { condition: service_started }
-      minio: { condition: service_started }
+      silo: { condition: service_started }
       qdrant: { condition: service_started }
-      embedder: { condition: service_started }
+      # only the sidecar of the active profile (COMPOSE_PROFILES) runs; EMBEDDER_ADDR names it
+      embedder: { condition: service_started, required: false }
+      embedder-gpu: { condition: service_started, required: false }
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
       interval: 10s
@@ -108,9 +113,11 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       rabbitmq: { condition: service_started }
-      minio: { condition: service_started }
+      silo: { condition: service_started }
       qdrant: { condition: service_started }
-      embedder: { condition: service_started }
+      # only the sidecar of the active profile (COMPOSE_PROFILES) runs; EMBEDDER_ADDR names it
+      embedder: { condition: service_started, required: false }
+      embedder-gpu: { condition: service_started, required: false }
     restart: unless-stopped
 
   # One-off tools:
@@ -125,7 +132,9 @@ services:
       migrate: { condition: service_completed_successfully }
     profiles: [tools]
 
+  # CPU sidecar (Compose profile `cpu`, the default in deploy/.env.example).
   embedder:
+    profiles: [cpu]
     build: { context: .., dockerfile: deploy/Dockerfile.embedder }
     environment: *embedder-env
     ports: ["${DEV_BIND_ADDR:-127.0.0.1}:8083:8082"] # gRPC on the host, for benchmarks (scripts/bench)
@@ -140,7 +149,7 @@ services:
     restart: unless-stopped
 
   # GPU variant of the sidecar (needs the NVIDIA container runtime, e.g. Docker Desktop with WSL2 GPU support).
-  # Start it with `--profile gpu`; to let api and worker use it set EMBEDDER_ADDR=embedder-gpu:8082 in deploy/.env.
+  # Use it with COMPOSE_PROFILES=gpu and EMBEDDER_ADDR=embedder-gpu:8082 in deploy/.env (the CPU sidecar then stays off).
   embedder-gpu:
     profiles: [gpu]
     build:
@@ -201,12 +210,15 @@ services:
     ports: ["${DEV_BIND_ADDR:-127.0.0.1}:15672:15672"] # management UI
     restart: unless-stopped
 
-  minio:
-    build: { context: .., dockerfile: deploy/Dockerfile.minio }
+  # Local-development S3: SILO, the MinIO fork of Pigsty (https://github.com/pgsty/silo; S3 API, MINIO_* variables
+  # and data format of MinIO). In production, point S3_* at your real S3 and drop this service.
+  silo:
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    command: ["server", "/data", "--address", ":9000"]
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
-    volumes: ["minio:/data"]
+    volumes: ["silo:/data"]
     ports: ["${DEV_BIND_ADDR:-127.0.0.1}:9000:9000"]
     restart: unless-stopped
 
@@ -216,4 +228,4 @@ networks:
       config:
         - subnet: 172.30.77.0/24 # change if it collides with a network on your machine (and HTTP_TRUSTED_PROXIES)
 
-volumes: { qdrant: {}, pgdata: {}, rabbitmq: {}, minio: {} }
+volumes: { qdrant: {}, pgdata: {}, rabbitmq: {}, silo: {} }

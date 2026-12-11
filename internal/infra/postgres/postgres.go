@@ -110,6 +110,7 @@ func (s *Store) Images() *ImageRepo               { return &ImageRepo{q: s.q} }
 func (s *Store) Users() *UserRepo                 { return &UserRepo{q: s.q} }
 func (s *Store) RefreshTokens() *RefreshTokenRepo { return &RefreshTokenRepo{q: s.q} }
 func (s *Store) RateLimits() *RateLimitRepo       { return &RateLimitRepo{q: s.q} }
+func (s *Store) Templates() *TemplateRepo         { return &TemplateRepo{q: s.q} }
 
 // zapLogger adapts gorm's logger to zap. Only errors and slow queries are logged; ErrRecordNotFound and
 // ErrDuplicatedKey (a unique violation the repositories turn into a conflict) are normal control flow and

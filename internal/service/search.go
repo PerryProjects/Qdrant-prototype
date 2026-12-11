@@ -70,20 +70,23 @@ type Search struct {
 	presignTTL    time.Duration
 	minScore      float32
 	relativeScore float32
+	similarMin    float32
 	cache         *queryCache
 }
 
 // NewSearch creates the service. Result URLs stay valid for presignTTL. cfg.MinScore drops hits whose cosine
 // similarity is below it: without a cut-off a query always returns the `limit` nearest images, however unrelated
 // (0 = off; the right value depends on the model). cfg.RelativeScore drops hits that score less than that fraction
-// of the best hit, which keeps a list short when a query has a few clear matches (0 = off). cfg.CacheSize keeps the
-// embeddings of that many distinct queries (0 = off).
+// of the best hit, which keeps a list short when a query has a few clear matches (0 = off). cfg.SimilarMinScore is
+// the minimum for [Search.Similar] (0 = off). cfg.CacheSize keeps the embeddings of that many distinct queries
+// (0 = off).
 func NewSearch(deps SearchDeps, cfg config.Search, presignTTL time.Duration) *Search {
 	return &Search{
 		SearchDeps:    deps,
 		presignTTL:    presignTTL,
 		minScore:      float32(cfg.MinScore),
 		relativeScore: float32(cfg.RelativeScore),
+		similarMin:    float32(cfg.SimilarMinScore),
 		cache:         newQueryCache(cfg.CacheSize),
 	}
 }
@@ -182,8 +185,9 @@ func (s *Search) Refine(
 	return SearchResult{Query: query, Translated: prepared.translated, Model: s.Model, Hits: out}, nil
 }
 
-// Similar finds the images that look most like the given one, without it. Every neighbour is returned (up to
-// limit): there is no score cut-off because "the nearest images" is the question.
+// Similar finds the images that look most like the given one, without it: up to limit neighbours whose cosine
+// similarity reaches the similar minimum. The search cut-offs do not apply; image to image scores are on another
+// scale.
 func (s *Search) Similar(ctx context.Context, owner, id uuid.UUID, limit int) (SearchResult, error) {
 	if limit < 1 || limit > MaxHits {
 		return SearchResult{}, domain.NewError(domain.KindInvalid, "invalid_input", "limit must be between 1 and 50")
@@ -199,6 +203,8 @@ func (s *Search) Similar(ctx context.Context, owner, id uuid.UUID, limit int) (S
 	if err != nil {
 		return SearchResult{}, s.vectorsUnavailable("similar search failed", err)
 	}
+	// Without the floor the list always fills up to limit, with unrelated images when the library has few like it.
+	hits = slices.DeleteFunc(hits, func(h domain.VectorHit) bool { return h.Score < s.similarMin })
 	out, err := s.hits(ctx, owner, hits)
 	if err != nil {
 		return SearchResult{}, err

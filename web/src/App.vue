@@ -10,16 +10,24 @@ import { cycleTheme, themeIcon, themeLabel, themeMode } from './theme'
 const route = useRoute()
 const router = useRouter()
 
-// The search tab returns to the last search instead of an empty page.
+// The search tabs return to their last search instead of an empty page.
 const lastSearch = ref<LocationQuery>({})
+const lastTemplates = ref<LocationQuery>({})
 watch(
   () => route.query,
-  (q) => route.name === 'search' && (lastSearch.value = q),
+  (q) => {
+    if (route.name === 'search') lastSearch.value = q
+    if (route.name === 'templates') lastTemplates.value = q
+  },
 )
+
+// A tab is also active on its sub-pages (templates-groups belongs to templates).
+const isActive = (name: string) => route.name === name || String(route.name).startsWith(`${name}-`)
 
 const tabs = computed(() =>
   [
     { name: 'search', label: 'Suche', icon: 'pi pi-search', to: { name: 'search', query: lastSearch.value } },
+    { name: 'templates', label: 'Vorlagen', icon: 'pi pi-envelope', to: { name: 'templates', query: lastTemplates.value } },
     { name: 'upload', label: 'Hochladen', icon: 'pi pi-cloud-upload', to: { name: 'upload' } },
     { name: 'library', label: 'Bibliothek', icon: 'pi pi-images', to: { name: 'library' } },
     { name: 'admin', label: 'Admin', icon: 'pi pi-chart-bar', to: { name: 'admin' }, admin: true },
@@ -68,10 +76,10 @@ const themeTitle = computed(() => `Darstellung: ${themeLabel[themeMode.value]} (
             :key="t.name"
             :to="t.to"
             class="relative flex h-10 items-center gap-2 rounded-full px-4 text-sm font-medium text-surface-600 transition-colors hover:text-surface-900 dark:text-surface-400 dark:hover:text-surface-50"
-            :class="{ '!text-surface-900 dark:!text-surface-50': route.name === t.name }"
-            :aria-current="route.name === t.name ? 'page' : undefined"
+            :class="{ '!text-surface-900 dark:!text-surface-50': isActive(t.name) }"
+            :aria-current="isActive(t.name) ? 'page' : undefined"
           >
-            <span v-if="route.name === t.name" class="absolute inset-0 -z-10 rounded-full bg-surface-200/70 dark:bg-surface-800" aria-hidden="true" />
+            <span v-if="isActive(t.name)" class="absolute inset-0 -z-10 rounded-full bg-surface-200/70 dark:bg-surface-800" aria-hidden="true" />
             <i :class="t.icon" class="text-[0.95rem]" aria-hidden="true" />
             {{ t.label }}
           </RouterLink>
@@ -133,10 +141,10 @@ const themeTitle = computed(() => `Darstellung: ${themeLabel[themeMode.value]} (
           <RouterLink
             :to="t.to"
             class="relative flex min-h-16 flex-col items-center justify-center gap-1 text-[0.7rem] font-medium text-surface-500 transition-colors dark:text-surface-400"
-            :class="{ '!text-primary': route.name === t.name }"
-            :aria-current="route.name === t.name ? 'page' : undefined"
+            :class="{ '!text-primary': isActive(t.name) }"
+            :aria-current="isActive(t.name) ? 'page' : undefined"
           >
-            <span v-if="route.name === t.name" class="absolute top-2 -z-10 h-8 w-14 rounded-full bg-primary-100 dark:bg-primary-400/15" aria-hidden="true" />
+            <span v-if="isActive(t.name)" class="absolute top-2 -z-10 h-8 w-14 rounded-full bg-primary-100 dark:bg-primary-400/15" aria-hidden="true" />
             <i :class="t.icon" class="mt-1 text-lg" aria-hidden="true" />
             {{ t.label }}
           </RouterLink>

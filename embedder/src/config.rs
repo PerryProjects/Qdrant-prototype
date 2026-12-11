@@ -49,6 +49,11 @@ pub struct Config {
     /// ONNX Runtime threads of the translation model; 0 = ONNX Runtime default (all cores, slower than 2-4 for
     /// a single query).
     pub translate_threads: usize,
+    /// Multilingual text model of the e-mail templates (a directory with model.onnx and tokenizer.json, an export
+    /// with a `sentence_embedding` output such as BAAI/bge-m3); `None` = off.
+    pub doc_model_dir: Option<PathBuf>,
+    /// Longest document in tokens; the rest is cut off.
+    pub doc_max_len: usize,
 }
 
 fn env_opt(key: &str) -> Option<String> {
@@ -132,6 +137,8 @@ impl Config {
             translate_model_dir: env_opt("TRANSLATE_MODEL_DIR").map(|d| model_dir.join(d)),
             german_threshold: parse_env("GERMAN_THRESHOLD", 0.5)?,
             translate_threads: parse_env("TRANSLATE_THREADS", 2)?,
+            doc_model_dir: env_opt("DOC_MODEL_DIR").map(|d| model_dir.join(d)),
+            doc_max_len: parse_env("DOC_MAX_LEN", 512)?,
         })
     }
 }

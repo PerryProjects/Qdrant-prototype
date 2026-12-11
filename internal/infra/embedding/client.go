@@ -59,6 +59,9 @@ type Info struct {
 	MaxRequestBytes int64
 	// TranslationModel names the model behind Translate; empty when the sidecar does not translate.
 	TranslationModel string
+	// DocModel names the multilingual text model behind EmbedDocuments (e-mail templates); empty when there is none.
+	DocModel string
+	DocDim   int
 }
 
 type Client struct {
@@ -121,6 +124,7 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 		MaxImageBatch: int(r.GetMaxImageBatch()), MaxTextBatch: int(r.GetMaxTextBatch()),
 		MaxRequestItems: int(r.GetMaxRequestItems()), MaxRequestBytes: toInt64(r.GetMaxRequestBytes()),
 		TranslationModel: r.GetTranslationModel(),
+		DocModel:         r.GetDocModel(), DocDim: int(r.GetDocDim()),
 	}, nil
 }
 
@@ -171,6 +175,17 @@ func (c *Client) EmbedTexts(ctx context.Context, texts []string) (domain.Embeddi
 	}
 	return c.chunked(ctx, sizes, func(ctx context.Context, from, to int) (*pb.EmbedResponse, error) {
 		return c.rpc.EmbedTexts(ctx, &pb.EmbedTextsRequest{Texts: texts[from:to]})
+	})
+}
+
+// EmbedDocuments embeds texts with the document model (Info.DocModel), like EmbedTexts.
+func (c *Client) EmbedDocuments(ctx context.Context, texts []string) (domain.EmbeddingBatch, error) {
+	sizes := make([]int, len(texts))
+	for i, t := range texts {
+		sizes[i] = len(t)
+	}
+	return c.chunked(ctx, sizes, func(ctx context.Context, from, to int) (*pb.EmbedResponse, error) {
+		return c.rpc.EmbedDocuments(ctx, &pb.EmbedTextsRequest{Texts: texts[from:to]})
 	})
 }
 
